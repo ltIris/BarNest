@@ -1,12 +1,12 @@
 # BarNest
 
-> **兼容性：仅支持 macOS 27 及更新版本。** macOS 27 以下（含 macOS 26.x）**不兼容**——私有菜单栏接口与系统菜单栏的实现不同，收纳功能无法工作，偏好设置的图标列表也可能为空。旧系统用户请改用兼容旧版本 macOS 的菜单栏工具（例如 iBar Pro、Hidden Bar 等）；BarNest 目前无法提供旧系统支持。已在 macOS 27.x.x 多台机器上验证可用。
+> **兼容性：仅支持 macOS 27 及更新版本。** macOS 27 以下的任何版本**不兼容**——私有菜单栏接口与系统菜单栏的实现不同，收纳功能无法工作，偏好设置的图标列表也可能为空。旧系统用户请改用兼容旧版本 macOS 的菜单栏工具（例如 iBar Pro、Hidden Bar 等）；BarNest 目前无法提供旧系统支持。已在 macOS 27.x.x 多台机器上验证可用。
 
 BarNest 是一款用 Swift 和 AppKit 编写的 macOS 菜单栏收纳工具。它把选中的第三方菜单栏图标收进系统溢出区，并在一个面板中集中展示和操作。
 
 ## 为什么做这个项目
 
-从 macOS 26 开始，菜单栏的实现和外部可用接口发生了变化，iBar Pro 等工具原有的部分功能受到影响。我一直在等熟悉的工具适配，但等了半年仍没有等到满足自己需求的版本，于是开始做 BarNest。
+macOS 菜单栏的实现和外部可用接口近年发生了变化，iBar Pro 等工具原有的部分功能受到影响。我一直在等熟悉的工具适配，但等了半年仍没有等到满足自己需求的版本，于是开始做 BarNest。
 
 我希望它免费、开放源码，不设置付费门槛。这个项目仍在迭代，也欢迎大家查看代码、反馈问题和参与改进。
 
@@ -24,7 +24,7 @@ BarNest 是一款用 Swift 和 AppKit 编写的 macOS 菜单栏收纳工具。�
 
 1. 前往 [Releases 页面](https://github.com/ltIris/BarNest/releases)，下载最新版本的 `BarNest-*-arm64.dmg`。普通使用者不需要安装 Xcode。
 2. 打开 DMG，将 `BarNest.app` 拖入「应用程序」文件夹，再从「应用程序」启动。
-3. 当前发布包面向 Apple Silicon Mac，**仅支持 macOS 27 及以上**。macOS 27 以下版本不兼容，图标收纳功能无法工作，请勿安装；已确认 macOS 26.6.2 上偏好设置的图标列表为空。目前只在 macOS 27.2.1 上验证可用。
+3. 当前发布包面向 Apple Silicon Mac，**仅支持 macOS 27 及以上**。macOS 27 以下版本不兼容，图标收纳功能无法工作，请勿安装。已在 macOS 27.x.x 多台机器上验证可用。
 
 当前发布包使用本地自签证书，尚未经过 Apple 公证。若 macOS 阻止首次打开，可在尝试启动后进入「系统设置 → 隐私与安全性」，找到 BarNest 并选择「仍要打开」。后续版本若获得 Developer ID 签名与公证，将改进首次安装体验。
 
@@ -45,7 +45,7 @@ BarNest 是一款用 Swift 和 AppKit 编写的 macOS 菜单栏收纳工具。�
 ./build.sh
 ```
 
-脚本使用 `swiftc` 构建 Apple Silicon 版本，目标为 `arm64-apple-macosx26.0`，产物位于 `.build/BarNest.app`。只有从源码构建才需要安装支持此目标版本的 Xcode 和 macOS SDK。脚本会优先使用本机名为 `NotchTool Local Signing` 的签名身份；没有该身份时尝试临时签名。
+脚本使用 `swiftc` 构建 Apple Silicon 版本，目标为 `arm64-apple-macosx27.0`，产物位于 `.build/BarNest.app`。只有从源码构建才需要安装支持此目标版本的 Xcode 和 macOS SDK。脚本会优先使用本机名为 `NotchTool Local Signing` 的签名身份；没有该身份时尝试临时签名。
 
 构建完成后运行 `./package-dmg.sh`，可在 `dist/` 生成带「应用程序」快捷入口的安装 DMG。
 
@@ -53,7 +53,7 @@ BarNest 是一款用 Swift 和 AppKit 编写的 macOS 菜单栏收纳工具。�
 
 BarNest 使用辅助功能接口读取菜单栏图标，并通过系统私有的 `MenuBarClientCore.framework` 管理收纳状态。当前实现还依赖 macOS 27 的 `MenuBarAgent` 扫描菜单栏图标。
 
-**支持范围：macOS 27.0 及以上（已在 27.2.1 验证）。macOS 27 以下不兼容**：私有接口不可用、无法扫描菜单栏图标，收纳与工作台功能完全无法工作。已确认 macOS 26.6.2 上图标列表为空。构建脚本中的 `macosx26.0` 只是二进制的最低运行目标，不表示功能在该版本可用。旧系统用户请改用兼容旧版本的菜单栏工具。
+**支持范围：macOS 27.0 及以上（已在多个 27.x 版本验证）。macOS 27 以下不兼容**：私有接口不可用、无法扫描菜单栏图标，收纳与工作台功能完全无法工作。`Info.plist` 的最低系统版本和构建脚本的目标版本都是 27.0，与功能支持范围一致。旧系统用户请改用兼容旧版本的菜单栏工具。
 
 ### 系统菜单栏的兼容限制
 
