@@ -25,29 +25,6 @@ enum MenuBarAction {
         return false
     }
 
-    // 按 AXIdentifier 触发 MenuBarAgent 托管的系统菜单项（时钟 / 控制中心 / 蓝牙 / Wi-Fi…）。
-    //
-    // 这条通路的意义：它**不需要放开收纳断言**。以前点时钟要走「临时释放断言 → 重放鼠标事件」，
-    // 一放开，被收走的 18 个图标全回到菜单栏，菜单栏被撑爆就冒出 « 溢出箭头。
-    // AXPress 是直接给元素发动作，跟鼠标事件是两条路，实测在断言生效时也能触发。
-    @discardableResult
-    static func pressSystemMenuExtra(identifier: String) -> Bool {
-        guard isTrusted else { return false }
-        guard let agent = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == "com.apple.MenuBarAgent"
-        }) else { return false }
-        let axAgent = AXUIElementCreateApplication(agent.processIdentifier)
-        AXUIElementSetMessagingTimeout(axAgent, 0.6)
-        for window in children(axAgent) {
-            for group in children(window) {
-                for leaf in children(group) where string(leaf, "AXIdentifier") == identifier {
-                    if press(leaf) { return true }
-                }
-            }
-        }
-        return false
-    }
-
     // 在 MenuBarAgent 窗口树里，找到归属该 PID 的菜单栏图标元素。
     private static func itemInMenuBarAgent(for pid: pid_t) -> AXUIElement? {
         guard let agent = NSWorkspace.shared.runningApplications.first(where: {
@@ -101,11 +78,4 @@ enum MenuBarAction {
         return (raw as? String) ?? ""
     }
 
-    private static func size(_ el: AXUIElement) -> CGSize {
-        var v: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &v) == .success,
-              let raw = v, CFGetTypeID(raw) == AXValueGetTypeID() else { return .zero }
-        var s = CGSize.zero
-        return AXValueGetValue(raw as! AXValue, .cgSize, &s) ? s : .zero
-    }
 }

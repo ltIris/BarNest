@@ -130,7 +130,8 @@ final class PreferencesWindow: NSWindowController {
         // 每 30 秒补一次深扫，把被挤进溢出区的图标也读出来。
         let deep = tick % 15 == 0
         let fresh = IconStore.candidates(includeHidden: deep)
-        guard !fresh.isEmpty else { return }   // 未授权 / 扫描失败：保持现状
+        // 未授权或扫描失败时保留现有列表，避免误清空用户选择。
+        guard !fresh.isEmpty else { return }
         let freshIDs = Set(fresh.map(\.bundleID))
         var changed = false
 
@@ -372,28 +373,6 @@ final class PreferencesWindow: NSWindowController {
     }
 
     @objc private func done() { window?.close() }
-
-    // 自测：把窗口内容离屏渲染成 PNG（不依赖屏幕录制权限，也不受当前 Space 影响）。
-    func debugSnapshot(to path: String) {
-        if let win = window, let v = win.contentView {
-            var info = "window=\(win.frame)\ncontent=\(v.frame)\n"
-            info += "search=\(searchField.frame)\n"
-            info += "candScroll=\(candidateScroll.frame)\n"
-            info += "  clipBounds=\(candidateScroll.contentView.bounds) docFrame=\(candidateScroll.documentView?.frame ?? .zero)\n"
-            info += "  tableBounds=\(candidateTable.bounds) colW=\(candidateTable.tableColumns.first?.width ?? -1) rows=\(candidateTable.numberOfRows)\n"
-            info += "selScroll=\(selectedScroll.frame) clipBounds=\(selectedScroll.contentView.bounds)\n"
-            for (i, it) in candidates.prefix(6).enumerated() {
-                info += "  cand[\(i)] \(it.bundleID) collapsed=\(IconConfig.shared.isCollapsed(it.bundleID)) name=\(it.name)\n"
-            }
-            try? info.write(toFile: "/tmp/notchtool-prefs-geo.txt", atomically: true, encoding: .utf8)
-        }
-        guard let view = window?.contentView,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        if let data = rep.representation(using: .png, properties: [:]) {
-            try? data.write(to: URL(fileURLWithPath: path))
-        }
-    }
 
     @objc private func requestAX() {
         let alert = NSAlert()

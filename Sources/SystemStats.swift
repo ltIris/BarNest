@@ -16,8 +16,9 @@ final class SystemStats {
     var memoryTotal: Double = 0
     var diskUsed: Double = 0
     var temperature: Double = 48
-    var netDown: Double = 0   // KB/s
-    var netUp: Double = 0     // KB/s
+    // 网络速率单位为 KB/s。
+    var netDown: Double = 0
+    var netUp: Double = 0
 
     private var timer: Timer?
     private var prevCPU: host_cpu_load_info_data_t?
@@ -41,8 +42,9 @@ final class SystemStats {
         sampleMemory()
         sampleDisk()
         sampleNetwork()
-        gpuUsage = Double.random(in: 3...28)       // 无公开 API，模拟
-        temperature = Double.random(in: 44...62)   // 无公开 API，模拟
+        // 当前没有公开 API 可读取这两项，因此保留为模拟值。
+        gpuUsage = Double.random(in: 3...28)
+        temperature = Double.random(in: 44...62)
     }
 
     // MARK: - CPU

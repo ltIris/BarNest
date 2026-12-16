@@ -3,8 +3,8 @@ import ServiceManagement
 
 /**
  * @Author lt_xiaoyi
- * @Description 菜单栏按钮 + 自定义面板。
- * 收纳：MenuBarBridge 让系统把第三方图标收进 « 菜单；
+ * @Description 菜单栏按钮 + 自定义工作台面板。
+ * 收纳：通过 macOS 27 的逐 App 可见性开关隐藏用户选择的第三方图标；
  * 展示：面板里只展示用户在偏好设置里勾选、排序好的 App 图标。
  * @Version 1.0
  */
@@ -13,15 +13,18 @@ final class StatusBarController: NSObject {
     private let toggleItem: NSStatusItem
     private let panel = PopupPanel()
     // 收纳状态统一由协调器持有，避免多处状态不一致。
-    private var isRestricted: Bool { MenuBarAssertionCoordinator.shared.restricted }
+    private var isRestricted: Bool { MenuBarVisibilityCoordinator.shared.restricted }
     private var outsideClickMonitor: Any?
-    // 工作台点开原菜单时的临时借用监控。
+    // 临时显示已收纳 App 的原菜单时，等待菜单关闭后恢复收纳。
     private var menuCloseMonitor: Any?
     private var menuCloseTimer: Timer?
     // 面板可见时的实时刷新定时器；工作台内容快照，避免内容没变也重建面板。
     private var refreshTimer: Timer?
     private var lastWorkbenchIDs: [String] = []
 
+    /**
+     * 创建菜单栏入口，注册系统事件，并在启动后恢复用户选择的第三方 App。
+     */
     override init() {
         toggleItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
@@ -50,295 +53,38 @@ final class StatusBarController: NSObject {
         NotificationCenter.default.addObserver(
             self, selector: #selector(collapseChanged), name: .notchCollapseChanged, object: nil
         )
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(liftEnded), name: .notchLiftEnded, object: nil
-        )
-
         // 安全网：⌥⌘R 强制恢复；⌥⌘N 打开/关闭面板（按钮找不到也能用）。
         HotKeyMonitor.shared.install(
             onRestore: { [weak self] in MainActor.assumeIsolated { self?.forceRestore() } },
             onPanel: { [weak self] in MainActor.assumeIsolated { self?.togglePanel() } }
         )
 
-        // 系统项点击中继：点时钟 / 控制中心时临时借用「无断言」状态，
-        // 让通知中心组件能正常弹出；面板关闭后由中继自己归还。
-        SystemItemClickBridge.shared.install()
-
-        // 收纳态下的「正在播放」放进了工作台（常驻、不可关）——
-        // 菜单栏那颗系统项被 assessment mode 连根拔掉，仿一颗永远是假的。
-
-        // 重启后按已保存的收纳集合恢复状态。否则会出现「工作台里列着已收纳图标，
-        // 但菜单栏上它们也还在」的不一致。无辅助功能授权时绝不自动收纳（避免误伤系统图标）。
-        //
-        // 时序刻意提前：App 刚启动时还没有断言，菜单栏上是「全部图标」，放不下就会冒出
-        // « 溢出箭头。所以 250ms 就先收一次，再在 1.25s 校准后重建一次。
+        // 重启后恢复用户选中的第三方 App；系统播放模块不在逐 App 开关名单中。
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard let self else { return }
-            // 先校准系统扩展区边界，再决定收纳集合——否则「正在播放/实时活动」会被误判成第三方。
-            self.calibrateSystemZone()
-            guard MenuBarScanner.isTrusted, !self.effectiveHidden().isEmpty else { return }
-            self.rebuildAllowList()
-            try? await Task.sleep(for: .seconds(1.0))
-            self.calibrateSystemZone()
-            if self.isRestricted { self.rebuildAllowList() } else { self.setRestricted(true) }
-            try? await Task.sleep(for: .seconds(1.0))
-            self.dumpDiagnosticsOnce()
-        }
-
-        // 启动 4 秒后无条件导出一次真实菜单栏数据（不依赖收纳状态），
-        // 用于确认「正在播放 / 实时活动」到底归谁、以及系统区边界是否取对。
-        Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.calibrateSystemZone()
-                var extra: [String] = []
-                extra.append("systemZoneMinX=\(MenuBarScanner.systemZoneMinX)")
-                extra.append("ownButtonMinX=\(self.toggleItem.button?.window?.frame.minX ?? -1)")
-                NSLog("BarNest AX %@", extra.joined(separator: " | "))
-                self.dumpDiagnosticsOnce()
+            let hidden = self.effectiveHidden()
+            if !hidden.isEmpty || MenuBarVisibilityCoordinator.shared.hasSavedState {
+                self.applyVisibility(enabled: !hidden.isEmpty)
             }
         }
 
-        // App 启动/退出时立刻刷新工作台与收纳白名单，不用重新打开面板。
+        // App 启动或退出后刷新工作台；已选 App 的开关由启动事件重新应用。
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(self, selector: #selector(appListChanged),
                        name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         nc.addObserver(self, selector: #selector(appListChanged),
                        name: NSWorkspace.didTerminateApplicationNotification, object: nil)
 
-        // 菜单栏图标变化不一定伴随 App 启停（App 可随时增删状态项），
-        // 面板打开期间每 2 秒轻量复查一次工作台内容。
+        // 该定时器只在面板打开时比较工作台 App 列表，不检查音乐或系统播放状态。
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshIfVisible() }
         }
 
-        // 白名单是「激活那一刻的快照」。macOS 27 的「正在播放 / 隔空播放」等
-        // 控制中心模块是动态出现的：开始播放音乐时才加入菜单栏，此时没有 App
-        // 启停事件，旧白名单会把它们挡在溢出区里，看起来就是「系统图标丢了」。
-        // 低频（30s）复查；协调器带签名去重，内容没变时完全不碰断言，
-        // 既不占 CPU 也不会让菜单栏闪。
-        allowListTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshAllowListIfNeeded() }
-        }
-
-        // 记住「最近一次被用户点开的是哪个音乐 App」。多个播放器同时开着、又都
-        // 暂停时，NSWorkspace 给的运行列表顺序不保证，只有这个信号能挑对人。
-        NowPlayingEntry.startTracking()
-
-        // 调试钩子：往 /tmp/notchtool-debug 写关键字控制（生产环境没有这个文件，完全无副作用）。
-        //  - panel：启动 3 秒后自动打开工作台（没有模拟点击权限时用来截图核对面板）
-        //  - click：完整走一遍「点时间」链路（放开断言 → 重放 → 面板 → 归还 → 收敛校验）
-        applyDebugHooks()
-    }
-
-    private var allowListTimer: Timer?
-
-    // 调试钩子：文件触发的自动化脚本，只用于「没有模拟点击权限」时自测。
-    private func applyDebugHooks() {
-        guard let raw = try? String(contentsOfFile: "/tmp/notchtool-debug", encoding: .utf8) else { return }
-        let flags = raw.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-
-        func logGeo(_ tag: String) {
-            let g = MenuBarScanner.geometry()
-            let line = String(format: "geo[%@] items=%d leftmost=%.0f overflow=%@\n",
-                              tag, g.itemCount, g.leftmostX, g.hasOverflow ? "YES" : "no")
-            NSLog("BarNest DEBUG %@", line)
-            if let h = FileHandle(forWritingAtPath: "/tmp/notchtool-geo.txt") {
-                h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); h.closeFile()
-            } else {
-                try? line.write(toFile: "/tmp/notchtool-geo.txt", atomically: true, encoding: .utf8)
-            }
-        }
-        func click(_ p: CGPoint) {
-            CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
-                    mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
-            usleep(80_000)
-            CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
-                    mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
-        }
-
-        if flags.contains("dump") {
-            // 自测：把此刻扫描到的菜单栏图标（名字 + bundleID）落到文件里。
-            let list = MenuBarScanner.scanAllIcons()
-            let text = list.map { "\($0.name)\t\($0.bundleID)" }.joined(separator: "\n")
-            try? text.write(toFile: "/tmp/notchtool-dump.txt", atomically: true, encoding: .utf8)
-        }
-        if flags.contains("npinfo") {
-            // 自测：把「正在播放」这一格最终解析成谁、为什么，落到文件里。
-            // 截图不可用时靠它核对判定链路。
-            let it = NowPlayingEntry.item()
-            let defaults = UserDefaults.standard
-            let text = """
-            name=\(it.name)
-            hasIcon=\(it.icon != nil)
-            isPlaying=\(NowPlayingEntry.isPlayingNow)
-            lastPlayed=\(defaults.string(forKey: "notchtool.lastPlayedBundleID") ?? "nil")
-            lastActivatedMusic=\(defaults.string(forKey: "notchtool.lastActivatedMusic") ?? "nil")
-            recent=\(defaults.stringArray(forKey: "notchtool.recentPlayers")?.joined(separator: ",") ?? "nil")
-            """
-            try? text.write(toFile: "/tmp/notchtool-npinfo.txt", atomically: true, encoding: .utf8)
-        }
-        if flags.contains("npdemo") {
-            // 自测：强制横条显示「正在播放」的样子（不真的去动用户的播放器）。
-            NowPlayingEntry.forcePlayingDemo = true
-        }
-        if flags.contains("panel") {
-            Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.openPanel() }
-            }
-            // 1 秒后把面板的真实状态写出来，用来确认「到底开没开、开在哪」。
-            Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    let p = self.panel
-                    let text = "visible=\(p.isVisible)\nframes=\(p.frame)\nlevel=\(p.level.rawValue)\nscreens=\(NSScreen.screens.count)\n"
-                    try? text.write(toFile: "/tmp/notchtool-panel.txt", atomically: true, encoding: .utf8)
-                }
-            }
-        }
-        if flags.contains("prefs") {
-            Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.openPreferences() }
-            }
-            Timer.scheduledTimer(withTimeInterval: 5.0, repeats: false) { _ in
-                MainActor.assumeIsolated {
-                    PreferencesWindow.shared.debugSnapshot(to: "/tmp/notchtool-prefs.png")
-                }
-            }
-        }
-        if flags.contains("geo") {
-            // 只量一次菜单栏几何（含 « 溢出箭头是否存在），不点任何东西。
-            Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { _ in
-                MainActor.assumeIsolated {
-                    logGeo("probe")
-                    NSLog("BarNest NP collapsed=\(IconConfig.shared.collapsedIDs.count) restricted=\(MenuBarAssertionCoordinator.shared.restricted)")
-                }
-            }
-        }
-        if flags.contains("toggle") {
-            // 收纳一次再放开，观察 « 溢出箭头会不会自己回来。
-            Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setRestricted(true) }
-            }
-            Timer.scheduledTimer(withTimeInterval: 6.0, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setRestricted(false) }
-            }
-            Timer.scheduledTimer(withTimeInterval: 9.0, repeats: false) { _ in
-                MainActor.assumeIsolated { logGeo("after-toggle") }
-            }
-        }
-        if flags.contains("clickcell") {
-            // 完整复刻用户操作：打开工作台 → 点「正在播放」横条。
-            Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.openPanel() }
-            }
-            Timer.scheduledTimer(withTimeInterval: 5.5, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let p = self?.panel.debugNowPlayingBarCenter() else { return }
-                    let screenH = NSScreen.screens.first?.frame.height ?? 0
-                    // NS 坐标（左下原点）→ Quartz 坐标（左上原点）
-                    click(CGPoint(x: p.x, y: screenH - p.y))
-                }
-            }
-        }
-        if flags.contains("nowplaying") {
-            // 自测：不点界面，直接走一遍「工作台正在播放」的唤起链路。
-            Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { _ in
-                MainActor.assumeIsolated { NowPlayingEntry.activate() }
-            }
-        }
-        if flags.contains("click") {
-            logGeo("start")
-            // 点时间（Quartz 坐标：时钟中心 1425,14）
-            Timer.scheduledTimer(withTimeInterval: 6.0, repeats: false) { _ in
-                MainActor.assumeIsolated { click(CGPoint(x: 1425, y: 14)) }
-            }
-            Timer.scheduledTimer(withTimeInterval: 8.0, repeats: false) { _ in
-                MainActor.assumeIsolated {
-                    logGeo("panel-open")
-                    // 关键验收点：收纳态下点时钟，通知中心 / 组件面板到底有没有弹出来。
-                    let vis = SystemItemClickBridge.systemPanelVisible()
-                    try? "panelVisible=\(vis)".write(toFile: "/tmp/notchtool-systempanel.txt",
-                                                     atomically: true, encoding: .utf8)
-                }
-            }
-            // 点桌面空白关闭面板，观察能否自动收回去
-            Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { _ in
-                MainActor.assumeIsolated { click(CGPoint(x: 200, y: 800)) }
-            }
-            Timer.scheduledTimer(withTimeInterval: 14.0, repeats: false) { _ in
-                MainActor.assumeIsolated { logGeo("after-close") }
-            }
-        }
-    }
-
-
-    /**
-     * 只在收纳态、且没有正在借用「无断言」状态时复查白名单。
-     *
-     * assessment mode 的白名单是激活那一刻的快照，动态出现的模块（正在播放 /
-     * 实时活动）需要靠「白名单内容变化」触发重建才能进快照。协调器内部按内容
-     * 签名去重，所以内容没变时这里完全不碰断言——不占 CPU、也不会闪菜单栏。
-     */
-    private func refreshAllowListIfNeeded() {
-        calibrateSystemZone()
-        guard isRestricted, !MenuBarAssertionCoordinator.shared.isLifted else { return }
-        let hidden = effectiveHidden()
-        guard !hidden.isEmpty else { return }
-        // 保底收敛：万一之前的归还被系统忽略（见 verifyCollapse），这里再补一次。
-        MenuBarAssertionCoordinator.shared.verify(hidden: hidden)
-        // 只在白名单内容真的变了才重建断言。
-        // 以前这里无条件 forceReapply，等于每 15 秒让 MenuBarAgent 重排一次菜单栏，
-        // 既白费 CPU，也会把实时活动这种宽组件挤进溢出区 —— 得不偿失。
-        MenuBarAssertionCoordinator.shared.updateAllowList(Self.buildAllowList(hidden: hidden))
-    }
-
-    // MARK: - 收纳收敛校验
-
-    private var verifyTimer: Timer?
-    private var verifyTicks = 0
-
-    @objc private func liftEnded() { startCollapseVerify() }
-
-    /**
-     * 归还断言后校验「被收走的图标是不是真的回到溢出区了」。
-     *
-     * 必须做：系统面板（时间组件 / 控制中心）还开着时，MenuBarAgent 会**忽略**收缩请求，
-     * 菜单栏就停在「全部展开 + «」。这里每 0.7 秒看一次，面板一关就立刻重放断言，
-     * 最多盯 20 次（约 14 秒），收干净就停 —— 空闲时完全不动。
-     */
-    private func startCollapseVerify() {
-        guard isRestricted else { return }
-        verifyTicks = 0
-        verifyTimer?.invalidate()
-        verifyTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.verifyTick() }
-        }
-    }
-
-    private func verifyTick() {
-        verifyTicks += 1
-        guard isRestricted, MenuBarAssertionCoordinator.shared.isLifted == false else {
-            verifyTimer?.invalidate(); verifyTimer = nil; return
-        }
-        // 面板还开着时系统必然拒绝收缩，别白费力气，等它关掉。
-        if SystemItemClickBridge.systemPanelVisible() {
-            if verifyTicks > 20 { verifyTimer?.invalidate(); verifyTimer = nil }
-            return
-        }
-        let hidden = effectiveHidden()
-        let clean = MenuBarAssertionCoordinator.shared.verify(hidden: hidden)
-        if clean || verifyTicks > 20 {
-            verifyTimer?.invalidate()
-            verifyTimer = nil
-        }
     }
 
     /**
-     * 启动后无条件导出一份菜单栏真实数据（一次性），用于定位
-     * 「正在播放 / 实时活动」这类动态模块的归属，避免盲改。
-     * 只扫可见项，不打开溢出菜单，避免打扰。
+     * 导出 BarNest 自身状态，供诊断窗口和本地日志定位收纳问题。
      */
     func dumpDiagnosticsOnce() {
         var lines: [String] = []
@@ -346,20 +92,9 @@ final class StatusBarController: NSObject {
         lines.append("restricted=\(isRestricted)")
         lines.append("isTrusted=\(MenuBarScanner.isTrusted)")
         lines.append("collapsed=\(IconConfig.shared.collapsedIDs.sorted().joined(separator: ","))")
-        let real = MenuBarScanner.scanRealIcons()
-        lines.append("--- scanRealIcons (\(real.count)) ---")
-        for it in real { lines.append("  \(it.bundleID) | \(it.name)") }
-        // 工作台实际会画出来的内容（含系统常驻项），排查「收纳了却不显示」用。
         let bench = IconConfig.shared.workbenchItems()
         lines.append("--- 工作台 (\(bench.count)) ---")
         for it in bench { lines.append("  \(it.bundleID) | \(it.name)") }
-        let live = MenuBarScanner.liveMenuBarBundleIDs()
-        lines.append("--- liveMenuBarBundleIDs (\(live.count)) ---")
-        lines.append("  " + live.sorted().joined(separator: "\n  "))
-        lines.append("--- 当前白名单 (\(MenuBarBridge.shared.currentAllowList?.count ?? -1)) ---")
-        if let al = MenuBarBridge.shared.currentAllowList {
-            lines.append("  " + al.joined(separator: "\n  "))
-        }
         let text = lines.joined(separator: "\n")
         NSLog("BarNest DIAG\n%@", text)
         try? text.write(toFile: "/tmp/notchtool-diag.txt", atomically: true, encoding: .utf8)
@@ -367,28 +102,35 @@ final class StatusBarController: NSObject {
         try? text.write(toFile: alt, atomically: true, encoding: .utf8)
     }
 
+    /**
+     * App 启动或退出后刷新工作台，并重新应用已选 App 的收纳状态。
+     */
     @objc private func appListChanged() {
         refreshIfVisible()
-        // 白名单是激活那一刻的快照：新启动的 App 若不在里面，图标会被系统藏进溢出区。
-        // 所以每次 App 启停都要按当前状态重建一次。
-        if isRestricted { rebuildAllowList() }
+        if isRestricted { applyVisibility(enabled: true) }
     }
 
+    /**
+     * 根据当前面板状态切换显示或关闭。
+     */
     private func togglePanel() {
         panel.isVisible ? closePanel() : openPanel()
     }
 
-    // 强制恢复：释放断言、复位状态。供热键与退出路径调用。
+    /**
+     * 恢复 BarNest 收纳期间改变过的 App 菜单栏开关。
+     */
     private func forceRestore() {
         clearMenuWatch()
-        verifyTimer?.invalidate()
-        verifyTimer = nil
-        SystemItemClickBridge.shared.setEnabled(false)
-        MenuBarAssertionCoordinator.shared.restore()
-        updateIcon()
         closePanel()
+        Task { @MainActor [weak self] in
+            self?.applyVisibility(enabled: false)
+        }
     }
 
+    /**
+     * 响应菜单栏按钮的左右键点击。
+     */
     @objc private func toggleClicked() {
         if NSApp.currentEvent?.type == .rightMouseUp {
             showMenu()
@@ -397,6 +139,9 @@ final class StatusBarController: NSObject {
         panel.isVisible ? closePanel() : openPanel()
     }
 
+    /**
+     * 读取已收纳且仍在运行的 App，并在菜单栏按钮旁打开工作台。
+     */
     private func openPanel() {
         // 工作台 = 用户已收纳的图标（且 App 仍在运行）。不依赖当前菜单栏显示状态，
         // 也不需要每次展开溢出区做深度扫描——打开更快、不会闪菜单。
@@ -411,31 +156,27 @@ final class StatusBarController: NSObject {
     }
 
     /**
-     * 点击面板图标：临时把该 App 的图标放回菜单栏 → 等它布局稳定 →
-     * 再做 AXPress 弹出原菜单。这样菜单锚点是菜单栏上的真实位置，
-     * 不会像以前那样因为图标藏在溢出区、AX 坐标为 (0,0) 而弹到屏幕左上角。
+     * 点击面板图标时，只临时显示这个 App 的菜单栏项，再打开它自己的原菜单。
      */
     private func activate(_ item: TrackedItem) {
         let bid = item.bundleID
-        // 常驻的「正在播放」不是真的 App 图标：借一次断言 → AXPress 真正的系统项，
-        // 弹出系统原生播放面板。先收起工作台，免得两块面板叠在一起。
-        if NowPlayingEntry.isPinned(bid) {
-            closePanel()
-            NowPlayingEntry.activate()
-            return
-        }
-        let coordinator = MenuBarAssertionCoordinator.shared
-        // 只有处于收纳态才需要临时放回；未收纳时图标本来就在菜单栏上。
-        let needsLift = isRestricted && !MenuBarBridge.isSystemOwned(bid)
-        if needsLift { coordinator.beginTemporaryAllow(bid) }
+        let coordinator = MenuBarVisibilityCoordinator.shared
+        let needsTemporaryShow = isRestricted && IconConfig.shared.isCollapsed(bid)
 
         Task { @MainActor [weak self] in
             guard let self else { return }
-            // 等 MenuBarAgent 按新白名单重新布局，图标回到菜单栏。
-            try? await Task.sleep(nanoseconds: needsLift ? 180_000_000 : 30_000_000)
+            if needsTemporaryShow {
+                do {
+                    try await coordinator.setTemporarilyVisible(bid, visible: true)
+                    try? await Task.sleep(for: .milliseconds(350))
+                } catch {
+                    self.showAlert("暂时无法显示图标", error.localizedDescription)
+                    return
+                }
+            }
             let pressed = MenuBarAction.pressMenuBarItem(for: bid)
             if !pressed { IconStore.launch(item) }
-            if needsLift { self.restoreAfterMenu(bid: bid, pressed: pressed) }
+            if needsTemporaryShow { self.restoreAfterMenu(bid: bid, pressed: pressed) }
         }
     }
 
@@ -447,7 +188,7 @@ final class StatusBarController: NSObject {
         clearMenuWatch()
         // AXPress 失败时没有菜单可等，立刻归还。
         guard pressed else {
-            MenuBarAssertionCoordinator.shared.endTemporaryAllow(bid)
+            Task { try? await MenuBarVisibilityCoordinator.shared.setTemporarilyVisible(bid, visible: false) }
             return
         }
         menuCloseMonitor = NSEvent.addGlobalMonitorForEvents(
@@ -467,22 +208,36 @@ final class StatusBarController: NSObject {
         }
     }
 
+    /**
+     * 菜单关闭后恢复目标 App 原先的收纳状态。
+     *
+     * - Parameter bid: 要重新收纳的 App bundle identifier。
+     */
     private func finishMenu(bid: String) {
         clearMenuWatch()
-        MenuBarAssertionCoordinator.shared.endTemporaryAllow(bid)
+        Task { try? await MenuBarVisibilityCoordinator.shared.setTemporarilyVisible(bid, visible: false) }
     }
 
+    /**
+     * 移除菜单关闭监听并取消对应的兜底定时器。
+     */
     private func clearMenuWatch() {
         if let monitor = menuCloseMonitor { NSEvent.removeMonitor(monitor); menuCloseMonitor = nil }
         menuCloseTimer?.invalidate()
         menuCloseTimer = nil
     }
 
+    /**
+     * 关闭工作台并移除点击外部关闭监听。
+     */
     private func closePanel() {
         panel.orderOut(nil)
         removeOutsideClickMonitor()
     }
 
+    /**
+     * 关闭工作台并展示偏好设置窗口。
+     */
     @objc private func openPreferences() {
         closePanel()
         PreferencesWindow.shared.show { [weak self] in
@@ -491,22 +246,19 @@ final class StatusBarController: NSObject {
     }
 
     /**
-     * 工作台内容 = 已收纳的图标 + 末尾那一格「播放器」。
-     * 播放器格和标题下的横条同时存在：横条给状态，格子保留 App 原来的图标位置。
+     * 工作台只展示用户明确选择收纳且仍在运行的真实 App 图标。
      */
     private func panelItems() -> [TrackedItem] {
-        IconConfig.shared.workbenchItems() + [NowPlayingEntry.item()]
+        IconConfig.shared.workbenchItems()
     }
 
+    /**
+     * 仅在工作台打开且 App 列表变化时重建图标，避免无变化时打断交互。
+     */
     private func refreshIfVisible() {
         guard panel.isVisible else { return }
-        // 横条内容独立刷新：换歌 / 换播放器时名字和图标要跟着变。
-        panel.updateNowPlaying()
         let selected = panelItems()
-        // 播放器那一格的名字会跟着「谁在放歌」变，名字也算进签名。
-        let ids = selected.map { item in
-            NowPlayingEntry.isPinned(item.bundleID) ? "\(item.bundleID):\(item.name)" : item.bundleID
-        }
+        let ids = selected.map(\.bundleID)
         // 内容没变就不重建：定时刷新时避免闪烁、打断拖拽或右键菜单。
         guard ids != lastWorkbenchIDs else { return }
         lastWorkbenchIDs = ids
@@ -517,113 +269,60 @@ final class StatusBarController: NSObject {
     // MARK: - 收纳 / 恢复
 
     /**
-     * 白名单 = 运行中 App ∪ 菜单栏上真实归属（含系统项 / 输入法 / 后台 agent）
-     *          ∪ alwaysAllowed − 用户要收纳的第三方图标。
-     * 关键：必须显式包含「此刻真的在菜单栏上的系统项」，否则激活断言时
-     * 系统自带的「正在播放」等图标会被一起收走。
-     */
-    private static func buildAllowList(hidden: Set<String>) -> [String] {
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
-        let live = MenuBarScanner.liveMenuBarBundleIDs()
-        // 系统区里的动态模块（正在播放 / 实时活动 / 隔空播放）会带着发起它的
-        // 第三方 App 的 bundleID，必须强制放行，否则收纳该 App 的图标时会把
-        // 这些系统模块一起藏掉。
-        let systemZone = MenuBarScanner.systemZoneBundleIDs()
-        return running.union(live).union(systemZone).union(MenuBarBridge.alwaysAllowed)
-            .subtracting(hidden.subtracting(systemZone)).sorted()
-    }
-
-    /**
-     * 真正允许收纳的集合：用户勾选的 − 系统项 − 系统区动态模块。
-     * 系统区里的动态模块（正在播放 / 隔空播放）绝不能被藏。
+     * 返回偏好设置中用户明确选择的第三方 App；系统项目永远不写入收纳配置。
+     *
+     * - Returns: 可交给 macOS 27 逐 App 菜单栏开关处理的 bundle identifier 集合。
      */
     private func effectiveHidden() -> Set<String> {
-        let systemZone = MenuBarScanner.systemZoneBundleIDs()
-        return Set(IconConfig.shared.collapsedIDs.filter {
-            !MenuBarBridge.isSystemOwned($0) && !systemZone.contains($0)
-        })
+        let selected = Set(IconConfig.shared.collapsedIDs.filter { !MenuBarBridge.isSystemOwned($0) })
+        return MenuBarBridge.bundleIDsIncludingHosts(for: selected)
     }
 
     /**
-     * 校准系统区边界（自己状态栏按钮右侧 = 系统区）。
-     * 重新测量系统扩展区（menu extras）左边界。
+     * 按当前偏好设置把第三方 App 的菜单栏开关写入系统配置。
      *
-     * 早先是拿「自己状态栏按钮的 x」当边界，纯属想当然：系统并不保证第三方
-     * 状态项都排在我们左边，实测 BarNest 的按钮就排在微信左边，于是微信、
-     * 飞书被当成系统区直接消失。现在改为实测：所有 `com.apple.menuextra.*`
-     * 项里最靠左的那个 x 才是真正的边界。
+     * - Parameter enabled: true 时收纳当前勾选项，false 时恢复修改前的状态。
      */
-    private func calibrateSystemZone() {
-        let measured = MenuBarScanner.measureSystemZoneMinX()
-        if measured < .greatestFiniteMagnitude {
-            MenuBarScanner.systemZoneMinX = measured
-        }
-    }
-
-    /**
-     * 白名单是激活那一刻的快照，App 启停 / 开关变化后必须重建，
-     * 否则新出现的图标会被旧白名单挡在溢出区里，看起来就是「不会更新新增内容」。
-     */
-    private func rebuildAllowList() {
-        guard MenuBarScanner.isTrusted else { return }
-        let hidden = effectiveHidden()
-        guard !hidden.isEmpty else {
-            forceRestore()
+    private func setRestricted(_ enabled: Bool) {
+        guard !enabled || !effectiveHidden().isEmpty else {
+            showAlert("还没有选择要收纳的图标", "请先在偏好设置中打开要收纳的 App 开关。")
             return
         }
-        let allowList = Self.buildAllowList(hidden: hidden)
-        if isRestricted {
-            MenuBarAssertionCoordinator.shared.updateAllowList(allowList)
-        } else {
-            MenuBarAssertionCoordinator.shared.restrict(allowList: allowList)
-            updateIcon()
-            SystemItemClickBridge.shared.setEnabled(true)
+        applyVisibility(enabled: enabled)
+    }
+
+    /**
+     * 异步更新逐 App 菜单栏开关，避免等待系统偏好服务时阻塞界面。
+     *
+     * - Parameter enabled: 是否将当前勾选的第三方 App 从系统菜单栏隐藏。
+     */
+    private func applyVisibility(enabled: Bool) {
+        let hidden = effectiveHidden()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await MenuBarVisibilityCoordinator.shared.setRestricted(enabled, hiddenIDs: hidden)
+                self.updateIcon()
+                if enabled { self.closePanel() }
+                self.dumpDiagnosticsOnce()
+            } catch {
+                self.showAlert("收纳失败", error.localizedDescription)
+            }
         }
     }
 
-    private func setRestricted(_ enabled: Bool) {
-        if enabled {
-            // 收纳依赖 AX 精确扫描。没有辅助功能授权时绝不能执行——
-            // 否则私有断言会把系统图标（AirPlay/蓝牙等）连同第三方一起藏掉，
-            // 而用户根本不知道为什么。先引导授权再重试。
-            guard MenuBarScanner.isTrusted else {
-                MenuBarScanner.requestPermission()
-                showAlert("需要先授权辅助功能",
-                          "收纳会操作真实的菜单栏图标，必须先授予辅助功能权限。\n请在「系统设置 → 隐私与安全性 → 辅助功能」勾选 BarNest，然后重试。")
-                return
-            }
-            let hiddenIDs = effectiveHidden()
-            guard !hiddenIDs.isEmpty else {
-                showAlert("还没有选择要收纳的图标",
-                          "请先在「偏好设置」里把要收纳的图标开关打开，再执行收纳。\n系统自带图标（播放 / 蓝牙 / Wi-Fi / 时钟等）永不参与收纳。")
-                return
-            }
-            let allowList = Self.buildAllowList(hidden: hiddenIDs)
-            NSLog("BarNest 收纳：隐藏 \(hiddenIDs.count) 个，白名单 \(allowList.count) 个")
-            MenuBarAssertionCoordinator.shared.restrict(allowList: allowList) { [weak self] error in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if let error {
-                        self.showAlert("收纳失败", error.localizedDescription)
-                        return
-                    }
-                    self.updateIcon()
-                    self.closePanel()
-                    SystemItemClickBridge.shared.setEnabled(true)
-                    self.dumpDiagnosticsOnce()
-                }
-            }
-        } else {
-            forceRestore()
-        }
-    }
-
+    /**
+     * 根据协调器中的收纳状态更新菜单栏按钮图标。
+     */
     private func updateIcon() {
         toggleItem.button?.image = Self.symbol(isRestricted ? "square.grid.2x2.fill" : "square.grid.2x2")
     }
 
     // MARK: - 右键菜单
 
+    /**
+     * 构建并展示 BarNest 菜单栏按钮的右键菜单。
+     */
     private func showMenu() {
         let menu = NSMenu()
         let open = NSMenuItem(title: "打开工作台", action: #selector(openPanelFromMenu), keyEquivalent: "n")
@@ -635,7 +334,7 @@ final class StatusBarController: NSObject {
         let prefs = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences), keyEquivalent: ",")
         prefs.target = self
         menu.addItem(prefs)
-        // 只统计「真的会被收走」的图标：系统项不算，它们永远留在菜单栏。
+        // 只统计第三方 App；原生系统模块不写入逐 App 收纳名单。
         let count = IconConfig.shared.collapsedIDs.filter {
             !MenuBarBridge.isSystemOwned($0)
         }.count
@@ -663,7 +362,9 @@ final class StatusBarController: NSObject {
         toggleItem.menu = nil
     }
 
-    // 偏好设置里拨动收纳开关后立即生效：已经在收纳态则按新集合重建白名单。
+    /**
+     * 偏好设置里拨动收纳开关后立即应用新的第三方 App 集合。
+     */
     @objc private func collapseChanged() {
         let hidden = effectiveHidden()
         if !isRestricted {
@@ -676,21 +377,28 @@ final class StatusBarController: NSObject {
             forceRestore()
             return
         }
-        rebuildAllowList()
+        applyVisibility(enabled: true)
         refreshIfVisible()
     }
 
     /**
-     * 点「开启窗口操作权限」= 直接跳到授权页。
-     *
-     * 不要用 `AXIsProcessTrustedWithOptions(prompt:)`：那个系统提示只在
-     * 「从未授权过」时弹一次；一旦系统里已经有本 App 的记录、只是开关被关掉，
-     * 它什么都不做，用户看到的就是「点了没反应」。
+     * 打开辅助功能权限设置页面。
      */
     @objc private func requestAX() { PreferencesWindow.openAccessibilitySettings() }
+
+    /**
+     * 从右键菜单打开工作台。
+     */
     @objc private func openPanelFromMenu() { openPanel() }
+
+    /**
+     * 从右键菜单切换收纳和恢复状态。
+     */
     @objc private func toggleRestrict() { setRestricted(!isRestricted) }
 
+    /**
+     * 注册或取消 BarNest 的登录时启动服务。
+     */
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp
         do {
@@ -698,6 +406,9 @@ final class StatusBarController: NSObject {
         } catch { NSLog("开机启动设置失败：\(error)") }
     }
 
+    /**
+     * 展示系统版本、权限和当前收纳状态，用于排查环境问题。
+     */
     @objc private func showDiagnostics() {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let screens = NSScreen.screens.enumerated().map { i, s in
@@ -705,7 +416,7 @@ final class StatusBarController: NSObject {
         }.joined(separator: "\n")
         let lines = [
             "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
-            "隐藏接口：\(MenuBarBridge.shared.isAvailable ? "可用" : "不可用")",
+            "收纳方式：macOS 27 逐 App 菜单栏开关",
             "窗口操作权限：\(WindowManager.shared.isTrusted ? "已开启" : "未开启")",
             "当前状态：\(isRestricted ? "已收纳" : "未收纳")",
             "已选图标：\(IconConfig.shared.selectedBundleIDs.count) 个",
@@ -714,6 +425,13 @@ final class StatusBarController: NSObject {
         showAlert("BarNest 诊断", lines.joined(separator: "\n"))
     }
 
+    /**
+     * 展示 BarNest 提示窗口并将应用带到前台。
+     *
+     * - Parameters:
+     *   - title: 提示标题。
+     *   - message: 提示内容。
+     */
     private func showAlert(_ title: String, _ message: String) {
         let alert = NSAlert()
         alert.messageText = title
@@ -725,36 +443,46 @@ final class StatusBarController: NSObject {
 
     // MARK: - 点击外部关闭
 
+    /**
+     * 监听工作台外部点击，并排除菜单栏区域以保留按钮的切换行为。
+     */
     private func installOutsideClickMonitor() {
         removeOutsideClickMonitor()
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             // 点菜单栏区域（含我们的按钮）时不要在这里关闭，
             // 交给按钮自己的 action 做 toggle，否则「再点一次关闭」会被抢先执行成开启。
-            if let self, ScreenLocator.isInMenuBar(event.locationInWindow) {
+            if self != nil, ScreenLocator.isInMenuBar(event.locationInWindow) {
                 return
             }
             MainActor.assumeIsolated { self?.closePanel() }
         }
     }
 
+    /**
+     * 移除工作台外部点击监听。
+     */
     private func removeOutsideClickMonitor() {
         if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
     }
 
+    /**
+     * 应用退出时停止监听并恢复 BarNest 改写过的菜单栏开关。
+     */
     func cleanup() {
         refreshTimer?.invalidate()
         refreshTimer = nil
-        allowListTimer?.invalidate()
-        allowListTimer = nil
-        verifyTimer?.invalidate()
-        verifyTimer = nil
         NSWorkspace.shared.notificationCenter.removeObserver(self)
-        SystemItemClickBridge.shared.setEnabled(false)
         clearMenuWatch()
-        MenuBarAssertionCoordinator.shared.restore()
+        MenuBarVisibilityCoordinator.shared.restoreSynchronously()
         removeOutsideClickMonitor()
     }
 
+    /**
+     * 创建用于菜单栏按钮的模板系统图标。
+     *
+     * - Parameter name: SF Symbols 图标名称。
+     * - Returns: 找到对应符号时返回模板图像。
+     */
     private static func symbol(_ name: String) -> NSImage? {
         let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
         image?.isTemplate = true

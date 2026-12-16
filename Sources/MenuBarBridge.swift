@@ -1,321 +1,360 @@
-import Foundation
-import os
 import AppKit
-import CoreGraphics
+import Foundation
 
 /**
  * @Author lt_xiaoyi
- * @Description 定义 MenuBarClientCore 收纳断言的调用接口。
- * @Version 1.0
- */
-@objc private protocol AssessmentModeAssertion {
-    @objc(activateWithConfiguration:completionHandler:)
-    func activate(with configuration: AnyObject, completionHandler: @escaping (Error?) -> Void)
-    func invalidate()
-}
-
-/**
- * @Author lt_xiaoyi
- * @Description 表示菜单栏收纳接口的不可用、配置或激活错误。
+ * @Description 表示读取、解析或写入 macOS 27 菜单栏偏好设置时发生的错误。
  * @Version 1.0
  */
 enum MenuBarBridgeError: LocalizedError {
-    case unavailable
-    case configurationFailed
-    case activation(String)
+    case noAccess
+    case invalidPreferences
+    case writeFailed(String)
 
+    /**
+     * 返回适合向用户展示的错误说明。
+     */
     var errorDescription: String? {
         switch self {
-        case .unavailable: return "MenuBarClientCore 框架不可用或接口已变更"
-        case .configurationFailed: return "无法构造白名单配置"
-        case .activation(let s): return "MenuBarAgent 拒绝：\(s)"
+        case .noAccess:
+            return "无法读取 macOS 27 菜单栏配置。请在「系统设置 → 隐私与安全性 → 完全磁盘访问」中允许 BarNest，然后重新打开应用。"
+        case .invalidPreferences:
+            return "macOS 27 菜单栏配置格式与预期不同，BarNest 未修改系统设置。"
+        case .writeFailed(let detail):
+            return "macOS 27 菜单栏设置写入失败：\(detail)"
         }
     }
 }
 
 /**
  * @Author lt_xiaoyi
- * @Description 桥接系统菜单栏收纳接口，并管理白名单断言。
+ * @Description 读写 macOS 27 Control Center 保存的逐 App 菜单栏开关。
  * @Version 1.0
  */
 final class MenuBarBridge {
     static let shared = MenuBarBridge()
 
-    private let frameworkPath = "/System/Library/PrivateFrameworks/MenuBarClientCore.framework/MenuBarClientCore"
-    private let configInit = NSSelectorFromString("initWithAllowedSystemItems:allowedBundleIdentifiers:")
-    private let classes: (assertion: NSObject.Type, configuration: NSObject.Type)?
-    private var active: (assertion: AssessmentModeAssertion, allowList: [String])?
-    private var pending: AssessmentModeAssertion?
+    private let defaults = UserDefaults.standard
+    private static let listKey = "trackedApplications"
+    private let domainPath = NSHomeDirectory()
+        + "/Library/Group Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter"
 
-    // 这些宿主不能被隐藏，否则控制中心/时钟/输入法会一起消失。
-    // 关键：必须包含 App 自己的 bundleID，否则收纳后自己的菜单栏按钮也消失，
-    // 用户就再也点不到按钮、无法恢复。
-    //
-    // macOS 27 的「正在播放 / 隔空播放 / 声音」等并不是独立 App，而是
-    // ControlCenter 内部的模块级菜单项（NowPlayingMenuExtraView），标识形如
-    // com.apple.controlcenter.nowplaying。它们只在需要时动态出现，靠「实时扫描
-    // PID → 进程 bundleID」永远补不进来，必须在这里显式放行，否则一收纳就消失。
-    static let alwaysAllowed: Set<String> = {
-        var base: Set<String> = [
-            "com.apple.MenuBarAgent",
-            "com.apple.controlcenter",
-            "com.apple.systemuiserver",
-            "com.apple.TextInputMenuAgent",
-            "com.apple.notificationcenterui",
-            "com.apple.wifi.WiFiAgent",
-            // 系统自带的菜单栏图标：隔空播放/屏幕镜像、蓝牙、电池、声音、VPN、时间机器等。
-            // 这些绝不能被收纳，否则用户会以为「系统图标坏了」。
-            "com.apple.AirPlayUIAgent",
-            "com.apple.airplay",
-            "com.apple.bluetooth",
-            "com.apple.BluetoothFileExchange",
-            "com.apple.bluetoothuiserver",
-            "com.apple.powerd",
-            "com.apple.battery",
-            "com.apple.systemuiserver",
-            "com.apple.Sound",
-            "com.apple.coreaudiod",
-            "com.apple.vpnmenu",
-            "com.apple.timemachine",
-            "com.apple.Spotlight",
-            "com.apple.campo",
-            // 控制中心模块级菜单项（动态出现，PID 扫描抓不到）。
-            "com.apple.controlcenter.nowplaying",
-            "com.apple.controlcenter.screenmirroring",
-            "com.apple.controlcenter.screenmirroring.displaypreview",
-            "com.apple.controlcenter.musicrecognition",
-            "com.apple.controlcenter.sound",
-            "com.apple.controlcenter.stagemanager",
-            "com.apple.controlcenter.keyboardbrightness",
-            "com.apple.controlcenter.liveactivity",
-            "com.apple.controlcenter.bentoboxes",
-            "com.apple.controlcenter.bentobox.biome",
-            "com.apple.controlcenter.displayablemenuextras",
-            "com.apple.controlcenter.hearingaccessibility",
-            "com.apple.controlcenter.motoraccessibility",
-            "com.apple.controlcenter.visionaccessibility",
-            "com.apple.controlcenter.ringlight",
-            "com.apple.controlcenter.helper",
-            // 「正在播放 / 实时活动」的宿主进程：白名单漏掉它们，
-            // 收纳时这些系统模块会被一并藏进溢出区（表现为「播放图标消失」）。
-            "com.apple.MediaRemoteUI",
-            "com.apple.mediaremote",
-            "com.apple.MediaPlayer",
-            "com.apple.NowPlaying",
-            "com.apple.chronod",
-            "com.apple.WidgetKit",
-            "com.apple.MusicRecognition",
-            "com.apple.mediaremoted",
-            "com.apple.controlcenter.utilities",
-            "com.apple.controlcenter.ccutil",
-            // 媒体与小组件宿主。
-            "com.apple.MediaRemote",
-            "com.apple.mediaremote",
-            "com.apple.Music",
-            "com.apple.chronod",
-            "com.apple.widgetkit",
-            "com.apple.WidgetKit",
-            "com.apple.notificationcenterui.widgets",
-            "com.apple.Siri",
-            "com.apple.siri",
-        ]
-        if let selfID = Bundle.main.bundleIdentifier { base.insert(selfID) }
-        return base
-    }()
+    private init() {}
 
-    // 只要是 Apple 官方 bundle id，一律不参与收纳（系统图标永远保留）。
+    /**
+     * 判断 bundle 是否属于 Apple 系统组件，系统组件不进入 BarNest 的逐 App 收纳列表。
+     *
+     * - Parameter bundleID: App 的 bundle identifier。
+     * - Returns: Apple 系统 bundle 返回 true。
+     */
     static func isSystemOwned(_ bundleID: String) -> Bool {
-        bundleID.hasPrefix("com.apple.") || bundleID.hasPrefix("com.apple")
+        bundleID.hasPrefix("com.apple.") || bundleID == "com.apple"
     }
 
-    private init() {
-        guard dlopen(frameworkPath, RTLD_NOW) != nil,
-              let assertion = NSClassFromString("MBAssessmentModeAssertion") as? NSObject.Type,
-              let configuration = NSClassFromString("MBAssessmentModeConfiguration") as? NSObject.Type,
-              assertion.instancesRespond(to: #selector(AssessmentModeAssertion.activate(with:completionHandler:))),
-              assertion.instancesRespond(to: #selector(AssessmentModeAssertion.invalidate)),
-              configuration.instancesRespond(to: configInit)
-        else {
-            classes = nil
-            return
+    /**
+     * 将 Helper bundle identifier 扩展为其最外层宿主 App 的 identifier。
+     *
+     * macOS 可能以 Helper 注册菜单栏图标，却用宿主 App 作为系统开关的归属；
+     * 同时传入两者才能覆盖这种拆分结构，并分别保存原始开关状态。
+     *
+     * - Parameter bundleIDs: 用户选择收纳的 App 标识集合。
+     * - Returns: 包含原始标识及已运行 Helper 宿主标识的集合。
+     */
+    static func bundleIDsIncludingHosts(for bundleIDs: Set<String>) -> Set<String> {
+        var result = bundleIDs
+        for bundleID in bundleIDs {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
+                  let appURL = app.bundleURL,
+                  let hostURL = AppIdentity.outermostApp(startingAt: appURL),
+                  hostURL.standardizedFileURL != appURL.standardizedFileURL,
+                  let hostID = Bundle(url: hostURL)?.bundleIdentifier,
+                  !isSystemOwned(hostID) else { continue }
+            result.insert(hostID)
         }
-        classes = (assertion, configuration)
+        return result
     }
 
-    var isAvailable: Bool { classes != nil }
-    var currentAllowList: [String]? { active?.allowList }
+    /**
+     * 导出系统当前的逐 App 菜单栏开关。
+     *
+     * - Returns: 以 bundle identifier 为键、是否允许显示为值的字典。
+     * - Throws: 配置文件不可读或格式无效时抛出 MenuBarBridgeError。
+     */
+    func allowedStates() throws -> [String: Bool] {
+        let data = try runDefaults(["export", domainPath, "-"])
+        return try Self.states(in: data)
+    }
 
-    // 只允许 allowList 里的 app 图标显示，其余由系统收进 « 菜单。
-    func restrict(allowedBundleIDs: [String], completion: @escaping (Error?) -> Void) {
-        pending?.invalidate()
-        pending = nil
-        guard let classes else {
-            completion(MenuBarBridgeError.unavailable)
-            return
-        }
-        var allowed = Set(allowedBundleIDs)
-        allowed.formUnion(Self.alwaysAllowed)
-        let allowList = allowed.sorted()
+    /**
+     * 更新指定 App 的菜单栏可见性设置。
+     *
+     * - Parameter changes: bundle identifier 到允许显示状态的映射。
+     * - Throws: 系统配置不可读、结构不受支持或写入失败时抛出 MenuBarBridgeError。
+     */
+    func setAllowed(_ changes: [String: Bool]) throws {
+        let safeChanges = changes.filter { !Self.isSystemOwned($0.key) }
+        guard !safeChanges.isEmpty else { return }
 
-        // 系统项枚举只有 0..8 这 9 个（实测：传 0..<1024 会被框架规范化成 0..8；
-        // 传空数组 = 允许 0 个系统项，会导致菜单栏系统图标全部消失）。
-        // 注意：不能用 NSArray() 代替——那是「一个都不允许」，不是「不设限」。
-        let allSystemItems = (0..<9).map { NSNumber(value: $0) } as NSArray
-        guard let allocated = (classes.configuration as AnyObject)
-                .perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
-              let config = allocated.perform(configInit, with: allSystemItems, with: allowList as NSArray)?
-                .takeRetainedValue() else {
-            completion(MenuBarBridgeError.configurationFailed)
-            return
-        }
+        let current = try runDefaults(["export", domainPath, "-"])
+        let states = try Self.states(in: current)
+        let needed = safeChanges.filter { (states[$0.key] ?? true) != $0.value }
+        guard !needed.isEmpty else { return }
 
-        let assertion = unsafeBitCast(classes.assertion.init(), to: AssessmentModeAssertion.self)
-        pending = assertion
-        assertion.activate(with: config) { [weak self] error in
-            DispatchQueue.main.async {
-                guard let self, self.pending === assertion else { return }
-                self.pending = nil
-                if let error {
-                    assertion.invalidate()
-                    completion(MenuBarBridgeError.activation(error.localizedDescription))
-                } else {
-                    self.active?.assertion.invalidate()
-                    self.active = (assertion, allowList)
-                    completion(nil)
-                }
-            }
+        let updated = try Self.updatedDomain(current, changes: needed)
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("barnest-menubar-\(UUID().uuidString).plist")
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        do {
+            try updated.write(to: file, options: .atomic)
+            _ = try runDefaults(["import", domainPath, file.path])
+        } catch let error as MenuBarBridgeError {
+            throw error
+        } catch {
+            throw MenuBarBridgeError.writeFailed(error.localizedDescription)
         }
     }
 
-    // 释放断言，菜单栏立即恢复原状。
-    func release() {
-        pending?.invalidate()
-        pending = nil
-        active?.assertion.invalidate()
-        active = nil
+    /**
+     * 从系统导出的偏好数据中解析逐 App 开关。
+     *
+     * - Parameter data: defaults export 输出的 plist 数据。
+     * - Returns: 已登记 App 的可见状态；缺少开关字段时按系统默认的显示处理。
+     * - Throws: 两层 plist 结构不符合 macOS 27 格式时抛出 invalidPreferences。
+     */
+    private static func states(in data: Data) throws -> [String: Bool] {
+        let rows = try trackedRows(in: data)
+        var result: [String: Bool] = [:]
+        for index in stride(from: 0, to: rows.count, by: 2) {
+            guard let bundleID = bundleID(from: rows[index]),
+                  let value = rows[index + 1] as? [String: Any] else { continue }
+            result[bundleID] = value["isAllowed"] as? Bool ?? true
+        }
+        return result
+    }
+
+    /**
+     * 修改 trackedApplications 中的目标 App，同时保留其他系统字段与记录。
+     *
+     * - Parameters:
+     *   - data: defaults export 输出的 plist 数据。
+     *   - changes: 需要更新的 bundle identifier 与允许状态。
+     * - Returns: 更新后的完整偏好 plist。
+     * - Throws: 偏好数据格式不受支持或序列化失败时抛出 MenuBarBridgeError。
+     */
+    private static func updatedDomain(_ data: Data, changes: [String: Bool]) throws -> Data {
+        var outer = try outerDictionary(from: data)
+        var rows = try trackedRows(in: data)
+        var remaining = changes
+
+        for index in stride(from: 0, to: rows.count, by: 2) {
+            guard let bundleID = bundleID(from: rows[index]),
+                  let allowed = remaining.removeValue(forKey: bundleID),
+                  var value = rows[index + 1] as? [String: Any] else { continue }
+            value["isAllowed"] = allowed
+            rows[index + 1] = value
+        }
+
+        for (bundleID, allowed) in remaining.sorted(by: { $0.key < $1.key }) {
+            let key: [String: Any] = ["bundle": ["_0": bundleID]]
+            rows.append(key)
+            rows.append([
+                "isAllowed": allowed,
+                "location": key,
+                "menuItemLocations": [key],
+            ] as [String: Any])
+        }
+
+        do {
+            outer[Self.listKey] = try PropertyListSerialization.data(
+                fromPropertyList: rows, format: .binary, options: 0
+            )
+            return try PropertyListSerialization.data(
+                fromPropertyList: outer, format: .binary, options: 0
+            )
+        } catch {
+            throw MenuBarBridgeError.invalidPreferences
+        }
+    }
+
+    /**
+     * 读取 Control Center 外层 plist 和其中的 trackedApplications 二进制 plist。
+     *
+     * - Parameter data: defaults export 输出的外层 plist。
+     * - Returns: 交替存放键和值的菜单栏 App 记录数组。
+     * - Throws: 文件不可读、记录缺失或数组结构异常时抛出对应配置错误。
+     */
+    private static func trackedRows(in data: Data) throws -> [Any] {
+        let outer = try outerDictionary(from: data)
+        guard let listData = outer[Self.listKey] as? Data,
+              let rows = try? PropertyListSerialization.propertyList(from: listData, format: nil) as? [Any],
+              rows.count.isMultiple(of: 2) else {
+            throw MenuBarBridgeError.invalidPreferences
+        }
+        return rows
+    }
+
+    /**
+     * 将 defaults export 的数据解码为外层 plist 字典。
+     *
+     * - Parameter data: 系统偏好 plist 数据。
+     * - Returns: 外层 key-value 字典。
+     * - Throws: 数据为空或不是 plist 字典时抛出 noAccess 或 invalidPreferences。
+     */
+    private static func outerDictionary(from data: Data) throws -> [String: Any] {
+        guard let outer = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            throw MenuBarBridgeError.noAccess
+        }
+        guard outer["trackedApplications"] != nil else {
+            throw MenuBarBridgeError.noAccess
+        }
+        return outer
+    }
+
+    /**
+     * 读取系统记录键中的 bundle identifier。
+     *
+     * - Parameter key: trackedApplications 中的键值。
+     * - Returns: 有效 bundle identifier；格式不匹配时返回 nil。
+     */
+    private static func bundleID(from key: Any) -> String? {
+        ((key as? [String: Any])?["bundle"] as? [String: Any])?["_0"] as? String
+    }
+
+    /**
+     * 通过 defaults 子进程读写偏好域，让 MenuBarAgent 收到系统偏好变更通知。
+     *
+     * - Parameter arguments: 传给 /usr/bin/defaults 的参数。
+     * - Returns: 子进程标准输出。
+     * - Throws: 子进程无法启动或返回非零状态时抛出 noAccess。
+     */
+    private func runDefaults(_ arguments: [String]) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+
+        do {
+            try process.run()
+        } catch {
+            throw MenuBarBridgeError.noAccess
+        }
+
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw MenuBarBridgeError.noAccess }
+        return data
     }
 }
 
-// MARK: - 统一断言协调器
-
 /**
  * @Author lt_xiaoyi
- * @Description 统一协调收纳断言的临时释放与恢复，保证系统组件和原菜单可交互。
+ * @Description 协调 BarNest 的逐 App 收纳状态，并在退出时恢复进入前的系统状态。
  * @Version 1.0
  */
 @MainActor
-final class MenuBarAssertionCoordinator {
-    static let shared = MenuBarAssertionCoordinator()
+final class MenuBarVisibilityCoordinator {
+    static let shared = MenuBarVisibilityCoordinator()
 
-    private var isRestricted = false
-    private var allowList: [String] = []
-    // 需要完全释放断言的场景（系统区点击等）。
-    private var lifts: Set<String> = []
-    // 只临时让某个已收纳 App 回到菜单栏（从工作台弹它的原菜单），其他图标仍收纳。
-    private var tempAllowed: Set<String> = []
-    private var appliedSignature: String?
+    private let defaults = UserDefaults.standard
+    private let originalStatesKey = "notchtool.macOS27.originalMenuBarStates"
+    private var originalStates: [String: Bool]
+    private var managedIDs: Set<String>
+    private var temporarilyVisible = Set<String>()
+    private(set) var restricted = false
 
-    var restricted: Bool { isRestricted }
-    var isLifted: Bool { !lifts.isEmpty }
-
-    func restrict(allowList: [String], completion: ((Error?) -> Void)? = nil) {
-        isRestricted = true
-        self.allowList = allowList
-        apply(completion: completion)
-    }
-
-    func restore() {
-        isRestricted = false
-        allowList = []
-        lifts.removeAll()
-        tempAllowed.removeAll()
-        apply()
-    }
-
-    // 白名单内容变化（App 启停 / 偏好设置开关变更）时调用。
-    func updateAllowList(_ list: [String]) {
-        guard isRestricted else { return }
-        allowList = list
-        apply()
+    /**
+     * 载入上次运行遗留的恢复快照，以便启动时继续恢复系统状态。
+     */
+    private init() {
+        originalStates = defaults.dictionary(forKey: originalStatesKey) as? [String: Bool] ?? [:]
+        managedIDs = Set(originalStates.keys)
     }
 
     /**
-     * 强制重建断言（即使白名单内容没变）。
+     * 判断是否存在尚待恢复的系统开关快照。
      *
-     * 为什么需要：assessment mode 的白名单是「激活那一刻的快照」，
-     * 之后才动态出现的菜单栏项（典型就是「正在播放」这个 attached AV module）
-     * 永远进不了旧快照，会一直停在溢出区。而 apply() 带签名去重，
-     * 内容不变时不重建 → 动态模块就永久不回来。
-     * 内容相同时重建是视觉无缝的（新旧断言项目集合一致），不会闪。
+     * - Returns: 有未恢复记录时返回 true。
      */
-    func forceReapply() {
-        guard isRestricted, lifts.isEmpty else { return }
-        appliedSignature = nil
-        apply()
-    }
+    var hasSavedState: Bool { !originalStates.isEmpty }
 
-    func beginLift(_ reason: String) {
-        lifts.insert(reason)
-        apply()
-    }
+    /**
+     * 设置当前需要隐藏的第三方 App 集合；退出收纳时逐项恢复原先的允许状态。
+     *
+     * - Parameters:
+     *   - enabled: 是否启用 BarNest 收纳。
+     *   - hiddenIDs: 用户在偏好设置中勾选收纳的 App bundle identifier。
+     * - Throws: 系统配置读取或写入失败时抛出 MenuBarBridgeError。
+     */
+    func setRestricted(_ enabled: Bool, hiddenIDs: Set<String>) async throws {
+        let desired = enabled
+            ? Set(hiddenIDs.filter { !MenuBarBridge.isSystemOwned($0) })
+            : []
+        let states = try await Task.detached { try MenuBarBridge.shared.allowedStates() }.value
 
-    func endLift(_ reason: String) {
-        lifts.remove(reason)
-        apply()
+        var nextOriginal = originalStates
+        for bundleID in desired where nextOriginal[bundleID] == nil {
+            nextOriginal[bundleID] = states[bundleID] ?? true
+        }
+
+        var changes: [String: Bool] = [:]
+        for bundleID in managedIDs.subtracting(desired) {
+            changes[bundleID] = nextOriginal[bundleID] ?? true
+        }
+        for bundleID in desired {
+            changes[bundleID] = temporarilyVisible.contains(bundleID)
+                ? true
+                : false
+        }
+
+        // 先落盘原始状态快照；即使系统写入后 BarNest 崩溃，下次启动仍能恢复图标。
+        originalStates = nextOriginal
+        defaults.set(nextOriginal, forKey: originalStatesKey)
+        try await Task.detached { try MenuBarBridge.shared.setAllowed(changes) }.value
+
+        managedIDs = desired
+        originalStates = nextOriginal.filter { desired.contains($0.key) }
+        temporarilyVisible.formIntersection(desired)
+        restricted = !desired.isEmpty
+        defaults.set(originalStates, forKey: originalStatesKey)
     }
 
     /**
-     * 临时把某个已收纳的 App 放回菜单栏：重新激活断言时把它加进白名单，
-     * 只有它一个图标回来，不会像「完全释放」那样让所有图标一起展开。
+     * 临时显示某个已收纳 App 的菜单栏图标，以便工作台继续打开它自己的原菜单。
+     *
+     * - Parameters:
+     *   - bundleID: 要临时显示的 App。
+     *   - visible: true 时临时显示，false 时立即恢复收纳。
+     * - Throws: 系统配置写入失败时抛出 MenuBarBridgeError。
      */
-    func beginTemporaryAllow(_ bundleID: String) {
-        tempAllowed.insert(bundleID)
-        apply()
-    }
-
-    func endTemporaryAllow(_ bundleID: String) {
-        tempAllowed.remove(bundleID)
-        apply()
-    }
-
-    // 校对「收纳是否真的收住了」。
-    //
-    // 这是之前一个隐蔽的真 bug：点时间 / 控制中心时必须短暂放开断言（不改放开系统根本不响应），
-    // 那一刻 18 个图标全回到菜单栏；等面板关闭我们归还断言时，**系统正在显示面板会拒绝收缩**，
-    // 而 apply() 只发一次请求，失败没有任何重试 —— 菜单栏就永久停在「全部展开 + « 溢出箭头」，
-    // 直到下次 App 启停或改设置才碰巧恢复。用户看到的就是「点了时间之后所有图标回来了、还冒出 «」。
-    //
-    // 这里按「本该被藏起来的图标是不是还在菜单栏上」来判断收敛，没收敛就强制重放断言。
-    // 返回 true 表示已经收干净。
-    @discardableResult
-    func verify(hidden: Set<String>) -> Bool {
-        guard isRestricted, lifts.isEmpty, !hidden.isEmpty else { return true }
-        let leaked = MenuBarScanner.liveMenuBarBundleIDs().intersection(hidden)
-        guard !leaked.isEmpty else { return true }
-        NSLog("BarNest 收纳未收敛，重放断言（泄漏 %d 个：%@）",
-              leaked.count, leaked.sorted().joined(separator: ","))
-        appliedSignature = nil
-        apply()
-        return false
-    }
-
-    private func apply(completion: ((Error?) -> Void)? = nil) {
-        let shouldHold = isRestricted && lifts.isEmpty
-        let effective = shouldHold ? Array(Set(allowList).union(tempAllowed)).sorted() : []
-        let signature = shouldHold ? "hold:" + effective.joined(separator: ",") : "release"
-        guard signature != appliedSignature else {
-            completion?(nil)
-            return
-        }
-        appliedSignature = signature
-        if shouldHold {
-            MenuBarBridge.shared.restrict(allowedBundleIDs: effective) { error in
-                if let error { NSLog("BarNest 收纳断言失败：\(error.localizedDescription)") }
-                completion?(error)
-            }
+    func setTemporarilyVisible(_ bundleID: String, visible: Bool) async throws {
+        guard restricted, managedIDs.contains(bundleID) else { return }
+        try await Task.detached {
+            try MenuBarBridge.shared.setAllowed([bundleID: visible])
+        }.value
+        if visible {
+            temporarilyVisible.insert(bundleID)
         } else {
-            MenuBarBridge.shared.release()
-            completion?(nil)
+            temporarilyVisible.remove(bundleID)
+        }
+    }
+
+    /**
+     * 退出时同步恢复被 BarNest 改动过的 App，并清除崩溃恢复快照。
+     */
+    func restoreSynchronously() {
+        guard !originalStates.isEmpty else { return }
+        do {
+            try MenuBarBridge.shared.setAllowed(originalStates)
+            originalStates = [:]
+            managedIDs = []
+            temporarilyVisible = []
+            restricted = false
+            defaults.removeObject(forKey: originalStatesKey)
+        } catch {
+            NSLog("BarNest 退出时恢复菜单栏设置失败：\(error.localizedDescription)")
         }
     }
 }

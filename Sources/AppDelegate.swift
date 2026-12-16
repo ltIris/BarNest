@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // 退出前释放断言，避免把别人的图标留在 « 菜单里。
+        // 退出前恢复收纳期间修改的逐 App 开关，避免遗留隐藏状态。
         controller?.cleanup()
     }
 }

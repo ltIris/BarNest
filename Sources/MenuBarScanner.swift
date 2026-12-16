@@ -8,44 +8,25 @@ import ApplicationServices
  * @Version 1.0
  */
 enum MenuBarScanner {
+    private static let nowPlayingIdentifier = "com.apple.menuextra.now-playing"
+
+    /**
+     * 检查当前进程是否获得辅助功能权限。
+     *
+     * - Returns: 已授权时返回 true。
+     */
     static var isTrusted: Bool { AXIsProcessTrusted() }
 
     /**
-     * 系统扩展区的左边界，取所有 com.apple.menuextra.* 元素中最小的 x。
-     * 不使用 BarNest 按钮作边界，因为它与第三方图标的相对位置可能变化。
-     */
-    static var systemZoneMinX: CGFloat = .greatestFiniteMagnitude
-
-    /**
-     * 重新测量系统扩展区左边界。测不到时返回无限大，等于关闭位置过滤
-     * （此时仍有 pid / bundleID 两道关卡，系统项不会被误收）。
-     */
-    static func measureSystemZoneMinX() -> CGFloat {
-        guard isTrusted else { return .greatestFiniteMagnitude }
-        guard let agent = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == "com.apple.MenuBarAgent"
-        }) else { return .greatestFiniteMagnitude }
-        let axAgent = AXUIElementCreateApplication(agent.processIdentifier)
-        AXUIElementSetMessagingTimeout(axAgent, 0.6)
-        var minX = CGFloat.greatestFiniteMagnitude
-        for leaf in menuBarButtons(axAgent) {
-            guard string(leaf, "AXIdentifier").hasPrefix("com.apple.menuextra.") else { continue }
-            if let x = positionX(leaf) { minX = min(minX, x) }
-        }
-        return minX
-    }
-
-    /**
-     * 这个元素是不是落在系统扩展区里（时钟、控制中心、Wi-Fi、正在播放、实时活动…）。
+     * 排除原生“正在播放”模块和贴近屏幕右侧的宽型系统组件。
+     * 此判断只用于扫描候选图标，不读取播放状态，也不修改系统模块。
      *
-     * 两道判据：
-     * 1. 位置 >= 系统扩展区左边界（主判据，几何事实）。
-     * 2. 兜底：宽度 >= 100 且贴在屏幕最右端 —— 实时活动这类超宽胶囊即便没有
-     *    `com.apple.menuextra` 标识、挂着第三方 App 的 pid，也一定不能收纳。
+     * - Parameter leaf: MenuBarAgent 辅助功能树中的菜单栏元素。
+     * - Returns: 元素属于原生播放模块或系统扩展区时返回 true。
      */
     static func isSystemZoneElement(_ leaf: AXUIElement) -> Bool {
+        if string(leaf, "AXIdentifier") == nowPlayingIdentifier { return true }
         guard let x = positionX(leaf) else { return false }
-        if systemZoneMinX < .greatestFiniteMagnitude, x >= systemZoneMinX - 2 { return true }
         if let w = width(leaf), w >= 100, let screen = NSScreen.main,
            x >= screen.frame.width - 460 {
             return true
@@ -54,168 +35,18 @@ enum MenuBarScanner {
     }
 
     /**
-     * 位于系统区（自己按钮右侧）的那些元素的归属 bundleID。
-     * 构造收纳白名单时并入，并保证这些 App 永不被收纳。
-     *
-     * 判定用位置而不是宽度：实时活动/正在播放这类动态模块会挂**第三方 App 的 PID**，
-     * 只有「它在自己按钮右边」这一点是稳定的几何事实。
+     * 请求 macOS 展示辅助功能授权提示。
      */
-    static func systemZoneBundleIDs() -> Set<String> {
-        guard isTrusted, systemZoneMinX < .greatestFiniteMagnitude else { return [] }
-        guard let agent = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == "com.apple.MenuBarAgent"
-        }) else { return [] }
-        let axAgent = AXUIElementCreateApplication(agent.processIdentifier)
-        AXUIElementSetMessagingTimeout(axAgent, 0.6)
-        var result = Set<String>()
-        for leaf in menuBarButtons(axAgent) {
-            guard isSystemZoneElement(leaf) else { continue }
-            let p = pid(of: leaf)
-            guard p > 0 else { continue }
-            if let bid = NSRunningApplication(processIdentifier: p)?.bundleIdentifier {
-                result.insert(bid)
-            } else if p == agent.processIdentifier {
-                result.insert("com.apple.MenuBarAgent")
-            }
-        }
-        return result
-    }
-
-    /**
-     * 菜单栏此刻是不是真的显示着。
-     *
-     * 有 App 全屏时菜单栏会自动隐藏，此时不该把任何东西画在屏幕顶端。
-     * 判据很直接：系统菜单栏那一层窗口（Window Server、layer 24）还在不在屏幕上。
-     */
-    static func isMenuBarVisible() -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                    kCGNullWindowID) as? [[String: Any]] else { return true }
-        for window in list {
-            let owner = window[kCGWindowOwnerName as String] as? String ?? ""
-            let layer = window[kCGWindowLayer as String] as? Int ?? -1
-            let bounds = window[kCGWindowBounds as String] as? [String: Any] ?? [:]
-            let height = bounds["Height"] as? Double ?? 0
-            if owner == "Window Server", layer == 24, height > 10 { return true }
-        }
-        return false
-    }
-
-    /**
-     * 菜单栏第三方图标簇里最靠左的那个 x（不含我们自己的图标）。
-     *
-     * 替身播放图标要贴在它的左边——那正是系统分配给新状态项的那一格。
-     */
-    static func leftmostItemX() -> CGFloat? {
-        guard isTrusted else { return nil }
-        guard let agent = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == "com.apple.MenuBarAgent"
-        }) else { return nil }
-        let axAgent = AXUIElementCreateApplication(agent.processIdentifier)
-        AXUIElementSetMessagingTimeout(axAgent, 0.6)
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        var minX = CGFloat.greatestFiniteMagnitude
-        for leaf in menuBarButtons(axAgent) {
-            if isSystemZoneElement(leaf) { continue }
-            let p = pid(of: leaf)
-            guard p > 0, p != ownPID, p != agent.processIdentifier else { continue }
-            if let x = positionX(leaf) { minX = min(minX, x) }
-        }
-        return minX < .greatestFiniteMagnitude ? minX : nil
-    }
-
-    /**
-     * 菜单栏上此刻是否存在指定 AXIdentifier 的系统项（例如 `com.apple.menuextra.now-playing`）。
-     *
-     * 收纳生效时「正在播放」会被 assessment mode 的 AV module 断言彻底移除（不是挤进
-     * 溢出菜单），所以在收纳态下这个方法天然返回 false —— 正好可以用来判断
-     * 「用户看不见它，需要补一颗替代图标」。
-     */
-    static func hasMenuExtra(identifier: String) -> Bool {
-        guard isTrusted else { return false }
-        guard let agent = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == "com.apple.MenuBarAgent"
-        }) else { return false }
-        let axAgent = AXUIElementCreateApplication(agent.processIdentifier)
-        AXUIElementSetMessagingTimeout(axAgent, 0.5)
-        for leaf in menuBarButtons(axAgent) where string(leaf, "AXIdentifier") == identifier {
-            return true
-        }
-        return false
-    }
-
-    static func requestPermission() {        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
+    static func requestPermission() {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
     }
 
     /**
-     * 调试：把 MenuBarAgent 的菜单栏树逐项导出（角色 / 位置 / 宽度 / 归属 bundle），
-     * 用来定位 « 溢出箭头到底在哪儿、宽度多少、是不是真的会被画出来。
+     * 扫描当前可见的第三方菜单栏图标，不展开系统溢出菜单。
+     *
+     * - Returns: 按菜单栏位置排序的可见 App 图标。
      */
-    static func debugDumpTree() -> String {
-        guard isTrusted else { return "untrusted" }
-        guard let agent = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == "com.apple.MenuBarAgent"
-        }) else { return "no agent" }
-        let axAgent = AXUIElementCreateApplication(agent.processIdentifier)
-        AXUIElementSetMessagingTimeout(axAgent, 0.8)
-        var lines: [String] = []
-        for (wi, window) in children(axAgent).enumerated() {
-            for (gi, group) in children(window).enumerated() {
-                let gid = string(group, "AXIdentifier")
-                if !gid.isEmpty { lines.append("group[\(wi)/\(gi)] id=\(gid)") }
-                for leaf in children(group) {
-                    let p = pid(of: leaf)
-                    let bid = NSRunningApplication(processIdentifier: p)?.bundleIdentifier ?? "-"
-                    let w = width(leaf) ?? -1
-                    let x = positionX(leaf) ?? -1
-                    let hidd = bool(leaf, "AXHidden")
-                    lines.append(String(format: "  leaf role=%@ x=%.0f w=%.0f hidden=%@ pid=%d bid=%@ id=%@",
-                                        string(leaf, kAXRoleAttribute), x, w, hidd ? "Y" : "n", p, bid,
-                                        string(leaf, "AXIdentifier")))
-                }
-            }
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private static func bool(_ el: AXUIElement, _ attr: String) -> Bool {
-        var v: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success else { return false }
-        return (v as? Bool) ?? false
-    }
-
-    /**
-     * @Author lt_xiaoyi
-     * @Description 保存菜单栏图标位置和溢出状态，用于区分空间不足与收纳异常。
-     * @Version 1.0
-     */
-    struct Geometry {
-        var screenWidth: CGFloat = 0
-        var leftmostX: CGFloat = .greatestFiniteMagnitude
-        var itemCount = 0
-        var widestItem: CGFloat = 0
-        var hasOverflow = false
-    }
-
-    static func geometry() -> Geometry {
-        var g = Geometry()
-        if let screen = NSScreen.main { g.screenWidth = screen.frame.width }
-        guard isTrusted else { return g }
-        guard let agent = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == "com.apple.MenuBarAgent"
-        }) else { return g }
-        let axAgent = AXUIElementCreateApplication(agent.processIdentifier)
-        AXUIElementSetMessagingTimeout(axAgent, 0.6)
-        for leaf in menuBarButtons(axAgent) {
-            g.itemCount += 1
-            if let x = positionX(leaf) { g.leftmostX = min(g.leftmostX, x) }
-            g.widestItem = max(g.widestItem, width(leaf) ?? 0)
-        }
-        g.hasOverflow = overflowIndicator(axAgent) != nil
-        return g
-    }
-
-    // 快速扫描：只读「此刻可见」的菜单栏图标，不打扰系统（无任何 UI 弹出）。
     static func scanRealIcons() -> [TrackedItem] {
         scan(includeHidden: false)
     }
@@ -224,38 +55,25 @@ enum MenuBarScanner {
      * 深度扫描：额外把「被藏进溢出区」的图标也读出来（收纳后、或菜单栏空间不足被系统自动隐藏的）。
      * 实现方式是临时展开 MenuBarAgent 的溢出菜单、读完立刻关掉，全程约 0.3 秒。
      */
+    /**
+     * 扫描当前可见图标及系统收纳区内的第三方图标。
+     *
+     * 临时展开溢出菜单读取隐藏项，完成后立即关闭菜单。
+     *
+     * - Returns: 按可见状态和菜单栏位置排序的 App 图标。
+     */
     static func scanAllIcons() -> [TrackedItem] {
         scan(includeHidden: true)
     }
 
-    /**
-     * 当前菜单栏上所有图标的归属 bundleID（含系统项、输入法、后台型 agent）。
-     * 用于构造收纳白名单：只要此刻真的在菜单栏上、又不是用户要收纳的，就必须允许显示。
-     * 比 NSWorkspace.runningApplications 可靠——后者不一定收录所有后台菜单栏进程，
-     * 一旦漏掉，激活断言后那个图标（例如系统「正在播放」）就会被一起收走。
-     */
-    static func liveMenuBarBundleIDs() -> Set<String> {
-        guard isTrusted else { return [] }
-        guard let agent = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == "com.apple.MenuBarAgent"
-        }) else { return [] }
-        let axAgent = AXUIElementCreateApplication(agent.processIdentifier)
-        AXUIElementSetMessagingTimeout(axAgent, 0.6)
-        var result = Set<String>()
-        for window in children(axAgent) {
-            for group in children(window) {
-                for leaf in children(group) {
-                    let p = pid(of: leaf)
-                    guard p > 0, let bid = NSRunningApplication(processIdentifier: p)?.bundleIdentifier else { continue }
-                    result.insert(bid)
-                }
-            }
-        }
-        return result
-    }
-
     // MARK: - 实现
 
+    /**
+     * 遍历 MenuBarAgent 的辅助功能树并归并到宿主 App。
+     *
+     * - Parameter includeHidden: 是否临时展开溢出菜单并读取其中的图标。
+     * - Returns: 去重后的第三方菜单栏图标。
+     */
     private static func scan(includeHidden: Bool) -> [TrackedItem] {
         guard isTrusted else { return [] }
         guard let agent = NSWorkspace.shared.runningApplications.first(where: {
@@ -274,9 +92,8 @@ enum MenuBarScanner {
         func collect(hidden: Bool) {
             for leaf in menuBarButtons(axAgent) {
                 let leafX = positionX(leaf)
-                // 系统扩展区（时钟、控制中心、电池、Wi-Fi、蓝牙、正在播放、实时活动
-                // 胶囊）一律不算第三方图标。判据是位置：>= 最靠左的系统项。
-                // 微信、飞书这类第三方图标即使在系统项左边挨得很紧，也不会被误伤。
+                // 播放模块按系统标识排除；宽型实时活动按位置排除，避免把它归给宿主 App。
+                // Apple bundle 还会在下方统一过滤，避免系统菜单项进入用户的收纳名单。
                 if isSystemZoneElement(leaf) { continue }
                 let pid = pid(of: leaf)
                 guard pid > 0, pid != ownPID, pid != agentPID else { continue }
@@ -300,7 +117,8 @@ enum MenuBarScanner {
 
         if includeHidden, let overflow = overflowIndicator(axAgent) {
             _ = AXUIElementPerformAction(overflow, kAXPressAction as CFString)
-            usleep(220_000)              // 等溢出菜单展开
+            // 等待系统完成溢出菜单展开后再读取辅助功能树。
+            usleep(220_000)
             collect(hidden: true)
             // 立刻关闭：再按一次折叠；ESC 兜底。
             _ = AXUIElementPerformAction(overflow, kAXPressAction as CFString)
@@ -317,7 +135,12 @@ enum MenuBarScanner {
             .map(\.item)
     }
 
-    // 遍历 MenuBarAgent 窗口树，取出所有 AXButton / AXMenuBarItem 图标元素。
+    /**
+     * 从 MenuBarAgent 窗口层级中筛选菜单栏按钮和菜单项。
+     *
+     * - Parameter axAgent: MenuBarAgent 的辅助功能根元素。
+     * - Returns: 所有 AXButton 和 AXMenuBarItem 元素。
+     */
     private static func menuBarButtons(_ axAgent: AXUIElement) -> [AXUIElement] {
         var result: [AXUIElement] = []
         for window in children(axAgent) {
@@ -333,7 +156,12 @@ enum MenuBarScanner {
         return result
     }
 
-    // 菜单栏右侧的「显示隐藏菜单栏项目」按钮（溢出区入口）。
+    /**
+     * 查找菜单栏右侧用于展开隐藏项目的溢出入口。
+     *
+     * - Parameter axAgent: MenuBarAgent 的辅助功能根元素。
+     * - Returns: 找到的入口元素；未找到时返回 nil。
+     */
     private static func overflowIndicator(_ axAgent: AXUIElement) -> AXUIElement? {
         for window in children(axAgent) {
             for group in children(window) {
@@ -346,6 +174,9 @@ enum MenuBarScanner {
         return nil
     }
 
+    /**
+     * 向当前应用发送 Escape，作为关闭溢出菜单的兜底操作。
+     */
     private static func postEscape() {
         let down = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true)
         down?.post(tap: .cghidEventTap)
@@ -353,24 +184,50 @@ enum MenuBarScanner {
         up?.post(tap: .cghidEventTap)
     }
 
+    /**
+     * 读取辅助功能元素的直接子节点。
+     *
+     * - Parameter el: 要读取的父元素。
+     * - Returns: 读取成功时返回子元素数组，否则返回空数组。
+     */
     private static func children(_ el: AXUIElement) -> [AXUIElement] {
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &ref) == .success else { return [] }
         return ref as? [AXUIElement] ?? []
     }
 
+    /**
+     * 获取辅助功能元素所属进程的 PID。
+     *
+     * - Parameter el: 要查询的辅助功能元素。
+     * - Returns: 元素所属进程的 PID；查询失败时为 0。
+     */
     private static func pid(of el: AXUIElement) -> pid_t {
         var p: pid_t = 0
         AXUIElementGetPid(el, &p)
         return p
     }
 
+    /**
+     * 读取辅助功能元素的字符串属性。
+     *
+     * - Parameters:
+     *   - el: 要查询的辅助功能元素。
+     *   - attr: 属性名称。
+     * - Returns: 属性字符串；读取失败或类型不符时返回空字符串。
+     */
     private static func string(_ el: AXUIElement, _ attr: String) -> String {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let raw = v else { return "" }
         return (raw as? String) ?? ""
     }
 
+    /**
+     * 读取辅助功能元素的宽度。
+     *
+     * - Parameter el: 要查询的辅助功能元素。
+     * - Returns: 成功读取时返回宽度，属性不可用时返回 nil。
+     */
     private static func width(_ el: AXUIElement) -> CGFloat? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &v) == .success,
@@ -379,6 +236,12 @@ enum MenuBarScanner {
         return AXValueGetValue(raw as! AXValue, .cgSize, &s) ? s.width : nil
     }
 
+    /**
+     * 读取辅助功能元素屏幕位置的水平坐标。
+     *
+     * - Parameter el: 要查询的辅助功能元素。
+     * - Returns: 成功读取时返回 x 坐标，属性不可用时返回 nil。
+     */
     private static func positionX(_ el: AXUIElement) -> CGFloat? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &v) == .success,

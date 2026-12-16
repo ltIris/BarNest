@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 
 /**
  * @Author lt_xiaoyi
@@ -74,7 +75,8 @@ final class WindowManager {
             var subrole: CFTypeRef?
             AXUIElementCopyAttributeValue(window, kAXSubroleAttribute as CFString, &subrole)
             let role = subrole as? String ?? ""
-            return role.isEmpty || role == "AXStandardWindow"   // 排除菜单、面板等
+            // 排除菜单、面板等非标准窗口。
+            return role.isEmpty || role == "AXStandardWindow"
         }
     }
 
@@ -93,19 +95,40 @@ final class WindowManager {
             return
         }
 
-        let screen = ScreenLocator.screenForMenuBarClick() ?? NSScreen.main ?? NSScreen.screens.first
-        guard let area = screen?.visibleFrame else { return }   // 避开菜单栏和 Dock
+        guard let screen = ScreenLocator.screenForMenuBarClick() ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        // 使用可见区域，避免窗口覆盖菜单栏和 Dock。
+        let area = screen.visibleFrame
 
         for window in targets {
             if originalFrames[window.hashValue] == nil {
                 originalFrames[window.hashValue] = frame(of: window)
             }
-            let target = frame(for: preset, in: area, current: frame(of: window))
-            setFrame(target, of: window)
+            let current = appKitFrame(frame(of: window), on: screen)
+            let target = frame(for: preset, in: area, current: current)
+            setFrame(accessibilityFrame(target, on: screen), of: window)
         }
         if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
             app.activate(options: [.activateIgnoringOtherApps])
         }
+    }
+
+    // AXPosition 使用 Quartz 屏幕坐标（左上原点），而 NSScreen.visibleFrame 使用 AppKit 坐标（左下原点）。
+    private func accessibilityFrame(_ frame: NSRect, on screen: NSScreen) -> CGRect {
+        let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        let quartzBounds = displayID.map(CGDisplayBounds) ?? CGRect(x: 0, y: 0, width: screen.frame.width, height: screen.frame.height)
+        return CGRect(x: quartzBounds.minX + frame.minX - screen.frame.minX,
+                      y: quartzBounds.minY + screen.frame.maxY - frame.maxY,
+                      width: frame.width,
+                      height: frame.height)
+    }
+
+    private func appKitFrame(_ frame: CGRect, on screen: NSScreen) -> NSRect {
+        let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        let quartzBounds = displayID.map(CGDisplayBounds) ?? CGRect(x: 0, y: 0, width: screen.frame.width, height: screen.frame.height)
+        return NSRect(x: screen.frame.minX + frame.minX - quartzBounds.minX,
+                      y: screen.frame.maxY - (frame.maxY - quartzBounds.minY),
+                      width: frame.width,
+                      height: frame.height)
     }
 
     private func frame(for preset: WindowPreset, in area: NSRect, current: CGRect) -> NSRect {

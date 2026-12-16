@@ -20,13 +20,9 @@ swiftc -O \
   "$ROOT/Sources/AppDelegate.swift" \
   "$ROOT/Sources/MenuBarBridge.swift" \
   "$ROOT/Sources/HotKeyMonitor.swift" \
-  "$ROOT/Sources/SystemItemClickBridge.swift" \
   "$ROOT/Sources/IconStore.swift" \
   "$ROOT/Sources/MenuBarScanner.swift" \
   "$ROOT/Sources/MenuBarAction.swift" \
-  "$ROOT/Sources/AudioActivity.swift" \
-  "$ROOT/Sources/NowPlayingEntry.swift" \
-  "$ROOT/Sources/NowPlayingBar.swift" \
   "$ROOT/Sources/IconConfig.swift" \
   "$ROOT/Sources/SystemStats.swift" \
   "$ROOT/Sources/ScreenLocator.swift" \
