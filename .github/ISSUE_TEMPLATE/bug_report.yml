@@ -1,0 +1,68 @@
+name: 问题反馈 / Bug report
+description: 反馈收纳、系统组件展示、菜单或窗口操作问题 / Report an issue
+title: "[Bug]: "
+body:
+  - type: input
+    id: barnest-version
+    attributes:
+      label: BarNest 版本 / Version
+      placeholder: 2.0.0
+    validations:
+      required: true
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS 版本 / macOS version
+      placeholder: macOS 27.2.1
+    validations:
+      required: true
+  - type: input
+    id: chip
+    attributes:
+      label: 芯片型号 / Chip
+      placeholder: Apple M4
+    validations:
+      required: true
+  - type: input
+    id: affected-app
+    attributes:
+      label: 涉及的 App 及版本 / Affected app and version
+      description: 系统组件异常时请写“实时活动”“播放中”等组件名称。
+  - type: dropdown
+    id: accessibility
+    attributes:
+      label: 辅助功能权限 / Accessibility
+      options:
+        - 已开启 / Granted
+        - 未开启 / Not granted
+        - 不确定 / Unsure
+    validations:
+      required: true
+  - type: dropdown
+    id: full-disk-access
+    attributes:
+      label: 完全磁盘访问权限 / Full Disk Access
+      options:
+        - 已开启 / Granted
+        - 未开启 / Not granted
+        - 不确定 / Unsure
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 描述收纳前后、点击或重启等操作过程。
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: 预期与实际结果 / Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 截图或诊断信息 / Screenshots or diagnostics
+      description: 可附上菜单栏与工作台截图。分享前请遮住姓名、消息内容等个人信息。
