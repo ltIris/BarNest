@@ -4,13 +4,13 @@
   <img src="docs/assets/barnest-icon.png" width="96" alt="BarNest 图标">
 </p>
 
-[![下载 BarNest 2.0.0](https://img.shields.io/badge/下载-BarNest%202.0.0-1677ff)](https://github.com/ltIris/BarNest/releases/download/v2.0.0/BarNest-2.0.0-arm64.dmg)
-[![macOS 27+](https://img.shields.io/badge/macOS-27%2B-111111)](https://github.com/ltIris/BarNest/releases/tag/v2.0.0)
+[![下载 BarNest 2.0.1](https://img.shields.io/badge/下载-BarNest%202.0.1-1677ff)](https://github.com/ltIris/BarNest/releases/download/v2.0.1/BarNest-2.0.1-arm64.dmg)
+[![macOS 27+](https://img.shields.io/badge/macOS-27%2B-111111)](https://github.com/ltIris/BarNest/releases/tag/v2.0.1)
 [![免费开源](https://img.shields.io/badge/免费-开源-2ea44f)](LICENSE)
 
-[English](README.en.md) · [版本说明](https://github.com/ltIris/BarNest/releases/tag/v2.0.0) · [反馈问题](https://github.com/ltIris/BarNest/issues/new/choose)
+[English](README.en.md) · [版本说明](https://github.com/ltIris/BarNest/releases/tag/v2.0.1) · [反馈问题](https://github.com/ltIris/BarNest/issues/new/choose)
 
-> **系统要求：**BarNest 1.0.0 和 2.0.0 均面向 Apple Silicon，最低系统版本为 macOS 27.0；macOS 26 及更早版本均不支持。2.0.0 已在 macOS 27.2.1 上构建和调试。
+> **系统要求：**BarNest 1.0.0、2.0.0 和 2.0.1 均面向 Apple Silicon，最低系统版本为 macOS 27.0；macOS 26 及更早版本均不支持。2.0.1 针对 macOS 27.3 及以上的菜单栏兼容性进行了修复。
 
 BarNest 是一款免费开源的 macOS 27 菜单栏收纳工具。它按 App 收纳第三方菜单栏图标，同时保留 macOS 原生“实时活动”和“播放中”在系统菜单栏中正常展示。
 
@@ -66,7 +66,7 @@ macOS 菜单栏的实现和外部可用接口近年发生了变化，iBar Pro �
 
 ## 下载与安装
 
-1. [下载 BarNest-2.0.0-arm64.dmg](https://github.com/ltIris/BarNest/releases/download/v2.0.0/BarNest-2.0.0-arm64.dmg)。普通使用者不需要安装 Xcode。
+1. [下载 BarNest-2.0.1-arm64.dmg](https://github.com/ltIris/BarNest/releases/download/v2.0.1/BarNest-2.0.1-arm64.dmg)。普通使用者不需要安装 Xcode。
 2. 打开 DMG，将 `BarNest.app` 拖入「应用程序」文件夹，再从「应用程序」启动。
 3. 首次使用时，在「系统设置 → 隐私与安全性」中分别授予 BarNest「辅助功能」和「完全磁盘访问」权限。
 
@@ -104,7 +104,7 @@ macOS 原生“实时活动”和“播放中”由系统显示和管理。BarNe
 
 BarNest 通过辅助功能接口扫描第三方菜单栏图标，并更新 macOS 27 Control Center 偏好设置中的逐 App 可见性记录。一个 App 若由 Helper 提供菜单栏图标，BarNest 也会处理其宿主 App 的开关，并在退出时恢复原设置。Apple 系统菜单项（包括“实时活动”和原生“播放中”）不属于收纳对象，会继续由系统显示。
 
-**当前支持范围：macOS 27.0 及以上、Apple Silicon。**1.0.0 和 2.0.0 均不支持 macOS 26 及更早版本。菜单栏偏好设置属于 macOS 内部实现，未来系统更新可能改变其格式或行为。
+**当前支持范围：macOS 27.0 及以上、Apple Silicon。**1.0.0、2.0.0 和 2.0.1 均不支持 macOS 26 及更早版本。菜单栏偏好设置属于 macOS 内部实现，未来系统更新可能改变其格式或行为。
 
 温度和 GPU 指标目前没有真实采集，界面中若出现对应数值，不应将其用于系统监控。
 

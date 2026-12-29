@@ -32,18 +32,13 @@ enum MenuBarAction {
         }) else { return nil }
         let axAgent = AXUIElementCreateApplication(agent.processIdentifier)
         AXUIElementSetMessagingTimeout(axAgent, 0.4)
-        for window in children(axAgent) {
-            for group in children(window) {
-                for leaf in children(group) {
-                    let role = string(leaf, kAXRoleAttribute)
-                    guard role == "AXButton" || role == "AXMenuBarItem" else { continue }
-                    var p: pid_t = 0
-                    AXUIElementGetPid(leaf, &p)
-                    if p == pid { return leaf }
-                }
-            }
+        return findElement(axAgent) { leaf in
+            let role = string(leaf, kAXRoleAttribute)
+            guard role == "AXButton" || role == "AXMenuBarItem" else { return false }
+            var ownerPID: pid_t = 0
+            AXUIElementGetPid(leaf, &ownerPID)
+            return ownerPID == pid
         }
-        return nil
     }
 
     // 回退：App 自己的 AXExtrasMenuBar 状态项。
@@ -70,6 +65,22 @@ enum MenuBarAction {
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &ref) == .success else { return [] }
         return ref as? [AXUIElement] ?? []
+    }
+
+    /**
+     * 递归查找菜单栏元素，兼容 macOS 更新后改变的 AX 层级。
+     *
+     * - Parameters:
+     *   - element: 当前辅助功能节点。
+     *   - predicate: 节点筛选条件。
+     * - Returns: 找到的第一个节点。
+     */
+    private static func findElement(_ element: AXUIElement, where predicate: (AXUIElement) -> Bool) -> AXUIElement? {
+        if predicate(element) { return element }
+        for child in children(element) {
+            if let match = findElement(child, where: predicate) { return match }
+        }
+        return nil
     }
 
     private static func string(_ el: AXUIElement, _ attr: String) -> String {

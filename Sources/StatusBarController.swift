@@ -306,6 +306,19 @@ final class StatusBarController: NSObject {
                 if enabled { self.closePanel() }
                 self.dumpDiagnosticsOnce()
             } catch {
+                if case MenuBarBridgeError.noAccess = error,
+                   MenuBarBridge.requestPreferencesAccess() {
+                    do {
+                        try await MenuBarVisibilityCoordinator.shared.setRestricted(enabled, hiddenIDs: hidden)
+                        self.updateIcon()
+                        if enabled { self.closePanel() }
+                        self.dumpDiagnosticsOnce()
+                        return
+                    } catch {
+                        self.showAlert("收纳失败", error.localizedDescription)
+                        return
+                    }
+                }
                 self.showAlert("收纳失败", error.localizedDescription)
             }
         }

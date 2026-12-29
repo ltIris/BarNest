@@ -6,7 +6,7 @@
 
 **A free, open source menu bar organizer for macOS 27. Hide third-party app icons while keeping native Live Activities and Now Playing visible.**
 
-[Download 2.0.0 DMG](https://github.com/ltIris/BarNest/releases/download/v2.0.0/BarNest-2.0.0-arm64.dmg) · [简体中文](README.md) · [Release notes](https://github.com/ltIris/BarNest/releases/tag/v2.0.0) · [Report an issue](https://github.com/ltIris/BarNest/issues/new/choose)
+[Download 2.0.1 DMG](https://github.com/ltIris/BarNest/releases/download/v2.0.1/BarNest-2.0.1-arm64.dmg) · [简体中文](README.md) · [Release notes](https://github.com/ltIris/BarNest/releases/tag/v2.0.1) · [Report an issue](https://github.com/ltIris/BarNest/issues/new/choose)
 
 ![BarNest workbench on macOS 27 with native Live Activities and Now Playing retained in the menu bar](docs/assets/workbench-macos27.jpg)
 
@@ -40,9 +40,9 @@ Search for an app on the right and turn on its switch to collect its menu bar ic
 
 ## Requirements and installation
 
-**Apple Silicon and macOS 27.0 or later are required. Both 1.0.0 and 2.0.0 do not support macOS 26 or earlier.** Version 2.0.0 was built and debugged on macOS 27.2.1.
+**Apple Silicon and macOS 27.0 or later are required. Versions 1.0.0, 2.0.0 and 2.0.1 do not support macOS 26 or earlier.** Version 2.0.1 includes compatibility fixes for macOS 27.3 and later.
 
-1. [Download BarNest-2.0.0-arm64.dmg](https://github.com/ltIris/BarNest/releases/download/v2.0.0/BarNest-2.0.0-arm64.dmg).
+1. [Download BarNest-2.0.1-arm64.dmg](https://github.com/ltIris/BarNest/releases/download/v2.0.1/BarNest-2.0.1-arm64.dmg).
 2. Open the DMG and drag BarNest into Applications. Xcode is not required to install the app.
 3. In System Settings → Privacy & Security, grant Accessibility and Full Disk Access, then reopen BarNest if needed.
 4. Right-click the BarNest menu bar button, open Preferences and select the apps to collect.

@@ -17,7 +17,7 @@ enum MenuBarBridgeError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noAccess:
-            return "无法读取 macOS 27 菜单栏配置。请在「系统设置 → 隐私与安全性 → 完全磁盘访问」中允许 BarNest，然后重新打开应用。"
+            return "无法读取菜单栏配置。macOS 27.3 及以上请在文件选择器中选择 Control Center 配置目录后重试。"
         case .invalidPreferences:
             return "macOS 27 菜单栏配置格式与预期不同，BarNest 未修改系统设置。"
         case .writeFailed(let detail):
@@ -38,8 +38,47 @@ final class MenuBarBridge {
     private static let listKey = "trackedApplications"
     private let domainPath = NSHomeDirectory()
         + "/Library/Group Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter"
+    private let accessBookmarkKey = "notchtool.controlCenterPreferencesBookmark"
 
-    private init() {}
+    private init() {
+        startSavedAccess()
+    }
+
+    /**
+     * 请求用户授予 Control Center 配置目录的应用数据访问权限。
+     * macOS 27.3 起，完全磁盘访问不一定覆盖该目录，用户选择目录后系统会保存授权。
+     *
+     * - Returns: 用户选择并成功保存目录授权时返回 true。
+     */
+    @MainActor
+    static func requestPreferencesAccess() -> Bool {
+        let panel = NSOpenPanel()
+        panel.title = "允许 BarNest 访问菜单栏配置"
+        panel.message = "请选择 Control Center 的 Preferences 文件夹，然后点击“选择”。"
+        panel.prompt = "选择"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        let preferencesURL = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Group Containers/group.com.apple.controlcenter/Library/Preferences", isDirectory: true)
+        panel.directoryURL = preferencesURL
+        guard panel.runModal() == .OK, let url = panel.url,
+              url.standardizedFileURL.path == preferencesURL.standardizedFileURL.path else { return false }
+        guard let bookmark = try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil) else { return false }
+        UserDefaults.standard.set(bookmark, forKey: "notchtool.controlCenterPreferencesBookmark")
+        return url.startAccessingSecurityScopedResource()
+    }
+
+    /**
+     * 恢复上次保存的安全作用域，避免每次启动都要求重新选择目录。
+     */
+    private func startSavedAccess() {
+        guard let data = defaults.data(forKey: accessBookmarkKey) else { return }
+        var isStale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &isStale) else { return }
+        _ = url.startAccessingSecurityScopedResource()
+    }
 
     /**
      * 判断 bundle 是否属于 Apple 系统组件，系统组件不进入 BarNest 的逐 App 收纳列表。

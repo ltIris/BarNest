@@ -377,7 +377,7 @@ final class PreferencesWindow: NSWindowController {
     @objc private func requestAX() {
         let alert = NSAlert()
         alert.messageText = "辅助功能权限"
-        alert.informativeText = "收纳图标、弹出原菜单、窗口位置操作（半屏/最大化等）都需要此权限。点「打开系统设置」会直接跳到授权页面，勾选 BarNest 后回到 App 即可。"
+        alert.informativeText = "收纳图标、弹出原菜单、窗口位置操作（半屏/最大化等）都需要辅助功能权限。macOS 27.3 及以上首次收纳时，还需要选择 Control Center 配置目录授予应用数据访问权限。"
         alert.addButton(withTitle: "打开系统设置")
         alert.addButton(withTitle: "好")
         let response = alert.runModal()

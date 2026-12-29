@@ -143,17 +143,25 @@ enum MenuBarScanner {
      */
     private static func menuBarButtons(_ axAgent: AXUIElement) -> [AXUIElement] {
         var result: [AXUIElement] = []
-        for window in children(axAgent) {
-            for group in children(window) {
-                for leaf in children(group) {
-                    let role = string(leaf, kAXRoleAttribute)
-                    if role == "AXButton" || role == "AXMenuBarItem" {
-                        result.append(leaf)
-                    }
-                }
-            }
-        }
+        collectMenuBarButtons(axAgent, into: &result)
         return result
+    }
+
+    /**
+     * 递归遍历 MenuBarAgent 的辅助功能树，兼容系统更新后新增的中间容器节点。
+     *
+     * - Parameters:
+     *   - element: 当前辅助功能节点。
+     *   - result: 收集菜单栏按钮的结果数组。
+     */
+    private static func collectMenuBarButtons(_ element: AXUIElement, into result: inout [AXUIElement]) {
+        let role = string(element, kAXRoleAttribute)
+        if role == "AXButton" || role == "AXMenuBarItem" {
+            result.append(element)
+        }
+        for child in children(element) {
+            collectMenuBarButtons(child, into: &result)
+        }
     }
 
     /**
@@ -163,13 +171,21 @@ enum MenuBarScanner {
      * - Returns: 找到的入口元素；未找到时返回 nil。
      */
     private static func overflowIndicator(_ axAgent: AXUIElement) -> AXUIElement? {
-        for window in children(axAgent) {
-            for group in children(window) {
-                if string(group, "AXIdentifier") == "menu-bar-overflow-indicator" { return group }
-                for leaf in children(group) where string(leaf, "AXIdentifier") == "menu-bar-overflow-indicator" {
-                    return leaf
-                }
-            }
+        findElement(axAgent) { string($0, "AXIdentifier") == "menu-bar-overflow-indicator" }
+    }
+
+    /**
+     * 递归查找满足条件的辅助功能节点。
+     *
+     * - Parameters:
+     *   - element: 当前辅助功能节点。
+     *   - predicate: 节点筛选条件。
+     * - Returns: 找到的第一个节点。
+     */
+    private static func findElement(_ element: AXUIElement, where predicate: (AXUIElement) -> Bool) -> AXUIElement? {
+        if predicate(element) { return element }
+        for child in children(element) {
+            if let match = findElement(child, where: predicate) { return match }
         }
         return nil
     }
